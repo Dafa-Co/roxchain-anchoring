@@ -1,0 +1,34 @@
+{
+  "name": "roxchain-anchor",
+  "private": true,
+  "type": "module",
+  "description": "Anchors RoxChain (Hyperledger Besu, QBFT) block history to Base so anyone can verify it was never rewritten.",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "npm run test:ts && npm run test:contracts",
+    "test:ts": "node --test \"packages/*/test/**/*.test.ts\"",
+    "test:contracts": "cd contracts && forge test -vv",
+    "test:integration": "bash tools/integration.sh",
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/verify-web/tsconfig.json",
+    "build": "node tools/build.ts",
+    "vectors": "node tools/collect-vectors.ts",
+    "devnet:init": "bash devnet/init.sh",
+    "devnet:start": "bash devnet/start.sh",
+    "devnet:stop": "bash devnet/stop.sh"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.0"
+  },
+  "overrides": {
+    "ws": "^8.22.3"
+  }
+}

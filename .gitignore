@@ -1,0 +1,24 @@
+node_modules/
+*.log
+dist/
+
+# Foundry
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+contracts/lib/
+
+# Local devnet (throwaway keys and chain data)
+devnet/.data/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.key
+
+# Local RoxCustody test data: keys, logs, chain state
+local/.data/
+
+# Company documents, not for the public repository
+docs/internal/

@@ -1,0 +1,16 @@
+{
+  "name": "@roxchain-anchor/verifier",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Independently verify RoxChain blocks against their anchors on Base: library, rox-verify CLI and watcher.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "rox-verify": "./src/cli.ts"
+  },
+  "dependencies": {
+    "@roxchain-anchor/core": "0.1.0"
+  }
+}

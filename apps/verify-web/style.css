@@ -1,0 +1,42 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fbfbfa; --fg: #1c1e21; --muted: #646a73; --line: #cfd3d8; --field: #fff;
+  --accent: #1f4fd8; --on-accent: #fff; --good: #14713d; --bad: #b3261e; --wait: #8a5a00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171a; --fg: #e8eaed; --muted: #9aa1ab; --line: #3a3f47; --field: #1d2024;
+    --accent: #8fb0ff; --on-accent: #0d1a3d; --good: #6fd39a; --bad: #ff9b92; --wait: #f0c265;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 40rem; margin: 0 auto; padding: 3rem 1.25rem; }
+h1 { margin: 0 0 .5rem; font-size: 1.75rem; }
+.lead { margin: 0 0 2rem; color: var(--muted); }
+form { display: grid; gap: 1.1rem; }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: end; }
+@media (max-width: 30rem) { .row { grid-template-columns: 1fr; } }
+label { display: block; font-weight: 600; }
+.hint { color: var(--muted); font-weight: 400; font-size: .875rem; }
+input {
+  display: block; width: 100%; margin-top: .3rem; padding: .6rem .7rem; font: inherit; font-weight: 400;
+  color: var(--fg); background: var(--field); border: 1px solid var(--line); border-radius: 6px;
+}
+input.mono { font-family: ui-monospace, monospace; font-size: .875rem; }
+:is(input, button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+details label { margin-top: .9rem; }
+summary { cursor: pointer; }
+button {
+  justify-self: start; padding: .65rem 1.6rem; font: inherit; font-weight: 600; cursor: pointer;
+  color: var(--on-accent); background: var(--accent); border: 0; border-radius: 6px;
+}
+#result { margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+#headline { margin: 0 0 .4rem; font-size: 1.25rem; }
+#explanation { margin: 0; overflow-wrap: anywhere; }
+#result[data-tone="good"] #headline { color: var(--good); }
+#result[data-tone="bad"] #headline { color: var(--bad); }
+#result[data-tone="wait"] #headline { color: var(--wait); }
+dl { margin: 1.2rem 0 0; }
+dt { color: var(--muted); font-size: .875rem; }
+dd { margin: 0 0 .8rem; font-family: ui-monospace, monospace; font-size: .875rem; overflow-wrap: anywhere; }

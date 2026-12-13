@@ -1,0 +1,11 @@
+{
+  "name": "@roxchain-anchor/verify-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Static page that verifies RoxChain blocks in the browser.",
+  "dependencies": {
+    "@roxchain-anchor/core": "0.1.0",
+    "@roxchain-anchor/verifier": "0.1.0"
+  }
+}
