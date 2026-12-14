@@ -317,6 +317,34 @@ test('[postgres] a second relayer for the same deployment is refused', { skip: !
   await again.close();
 });
 
+test('a halt alert that was not delivered is sent again', async (t) => {
+  const { rox, anchors, signer, clock, store } = await setup(new MemoryStore());
+  let up = false;
+  const post = t.mock.method(globalThis, 'fetch', async () => new Response('', { status: up ? 200 : 500 }));
+  const r = new Relayer({
+    rox, anchors, store, signer,
+    alerter: new Alerter('test', { webhookUrl: 'http://alerts.test', now: () => clock.t }),
+    now: () => clock.t,
+    settings: {
+      baseChainId: 84532n, contract: '0x' + 'c0'.repeat(20), intervalMs: 10 * MIN, safetyMargin: 2n,
+      maxWindow: 1000n, stuckAfterMs: 15 * MIN, lagAfterMs: 60 * MIN,
+    },
+  });
+  rox.tamper(6, 'block');
+  await r.tick();
+  assert.ok(r.state.halted);
+  assert.equal(post.mock.callCount(), 1);
+  up = true;
+  await r.tick();
+  assert.equal(post.mock.callCount(), 2, 'tried again after the failure');
+  await r.tick();
+  assert.equal(post.mock.callCount(), 2, 'delivered: not repeated yet');
+  clock.t += 60 * MIN;
+  await r.tick();
+  assert.equal(post.mock.callCount(), 3, 'repeated every hour while halted');
+  assert.equal(signer.submissions.length, 0);
+});
+
 test('planWindow', () => {
   const p = { safetyMargin: 2n, maxWindow: 10n };
   assert.equal(planWindow({ ...p, head: 1n, lastAnchored: null }), null);

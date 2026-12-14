@@ -136,7 +136,7 @@ export class Relayer {
 
   /** One step. Never throws: problems become alerts, and the next tick tries again. */
   async tick(): Promise<void> {
-    if (this.state.halted) return;
+    if (this.state.halted) return this.alertHalted();
     try {
       await this.step();
       this.state.consecutiveErrors = 0;
@@ -145,11 +145,7 @@ export class Relayer {
       const message = (e as Error).message;
       if (e instanceof HaltError || e instanceof ChainMismatchError) {
         this.state.halted = message;
-        await this.alerter.raise(
-          "halted",
-          "critical",
-          `anchoring stopped: ${message}`,
-        );
+        await this.alertHalted();
       } else {
         this.state.consecutiveErrors++;
         console.error(`tick failed: ${message}`);
@@ -163,6 +159,15 @@ export class Relayer {
       }
     }
     this.state.lastTickAt = this.now();
+  }
+
+  /** Raised on every tick while halted: the alerter limits repeats and retries a failed delivery. */
+  private async alertHalted(): Promise<void> {
+    await this.alerter.raise(
+      "halted",
+      "critical",
+      `anchoring stopped: ${this.state.halted}`,
+    );
   }
 
   private async step(): Promise<void> {
