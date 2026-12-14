@@ -116,6 +116,7 @@ and to all transactions, receipts and state through the header roots. See
 | `test-vectors/` | Real Besu QBFT headers with expected hashes |
 | `devnet/` | Local 4-validator QBFT network with RoxChain's forks (Cancun, zero base fee) |
 | `tools/collect-vectors.ts` | Recompute hashes from any RoxChain RPC and write vectors |
+| `tools/list-validators.ts` | Print who signs RoxChain blocks and where that changed |
 | `tools/integration.sh` | Full local test of everything except RoxCustody |
 | `local/` | Scripts to run everything on one machine with RoxCustody |
 | `docker-compose.yml` | Production stack: relayer, database, watcher, API |
@@ -154,8 +155,8 @@ node --env-file=.env packages/relayer/src/main.ts --dry-run
 ```
 
 A dry run verifies the next window and prints the exact call without sending
-anything. The real loop needs `ANCHORING_ENABLED=true`, a database and the
-`CUSTODY_*` settings. Give each relayer its own RoxCustody API key: custody
+anything. The real loop needs `ANCHORING_ENABLED=true`, `ROX_VALIDATORS`, a
+database and the `CUSTODY_*` settings. Give each relayer its own RoxCustody API key: custody
 deletes a key when two processes use it.
 
 How the loop stays safe:
@@ -166,6 +167,8 @@ How the loop stays safe:
 - A new attempt is made only after the signer reports a final failure and the
   contract still expects that `seq`.
 - Inclusion and finality are read from the contract. The signer's word is a hint.
+- It anchors only a block signed by a quorum of the validators in
+  `ROX_VALIDATORS`, so a compromised RoxChain node cannot pass off a false chain.
 - It **halts** and alerts if RoxChain headers do not add up twice in a row, or if
   Base holds a different anchor than the one stored. Restart it after someone has looked.
 

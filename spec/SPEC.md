@@ -83,6 +83,26 @@ field was written.
 A verifier MUST recompute `blockHash` from the header fields and MUST NOT rely
 on a `hash` value reported by an RPC node.
 
+### 3.1 Commit seals
+
+The fifth item of `extraData`, `commitSeals`, holds the validators' signatures.
+Each is 65 bytes, `r ‖ s ‖ v` with `v` 0 or 1, over
+
+```
+sealHash(H) = keccak256(RLP(fields(H'')))
+```
+
+where `H''` equals `H` except that `extraData` is re-encoded as
+`RLP([vanity, validators, vote, round, [] (empty list)])`. Unlike in the block
+hash, the round is kept.
+
+A block is **committed** by a validator set of size `n` if at least
+`ceil(2n / 3)` different members of the set signed `sealHash(H)`. The set MUST be
+known independently: a header names its own validators, so a false header can name
+anyone. The genesis block has no seals.
+
+A committed block also vouches for every earlier block, through `parentHash`.
+
 ## 4. Window Merkle root
 
 The window of anchor `seq` is the contiguous block range
@@ -182,6 +202,7 @@ needed: a wrong `windowRoot` shows up as a wrong `anchorHash`.
 ## 9. Relayer requirements (informative for v1)
 
 - Verify every header it anchors per §3 and §8 before submitting.
+- Anchor only a block that its trusted validators committed (§3.1).
 - Anchor only blocks at least `SAFETY_MARGIN` behind the RoxChain head.
 - Persist the exact calldata of `seq` before the first submission, and only
   ever resend that calldata for that `seq`.

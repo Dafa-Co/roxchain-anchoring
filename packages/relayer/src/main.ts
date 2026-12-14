@@ -7,7 +7,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { Alerter, AnchorReader, JsonRpc } from "@roxchain-anchor/core";
-import { buildAnchor, planWindow } from "./builder.ts";
+import { buildAnchor, planWindow, verifyTip } from "./builder.ts";
 import { loadConfig } from "./config.ts";
 import type { RelayerConfig } from "./config.ts";
 import { CustodySigner } from "./custody-signer.ts";
@@ -49,11 +49,17 @@ async function dryRun(
   const previous = snap.hasAnchor
     ? (await anchors.anchors(seq, seq, snap.baseBlock))[0]!
     : null;
-  const built = await buildAnchor(rox, plan, previous);
+  const tipHash = config.validators.length
+    ? await verifyTip(rox, plan.tip, config.validators, snap.roxGenesisHash)
+    : null;
+  const built = await buildAnchor(rox, plan, previous, tipHash);
   console.log(`dry run, nothing was sent. Next anchor for ${anchors.address}:`);
   console.log(`  seq          ${built.seq}`);
   console.log(
     `  blocks       ${plan.from} to ${plan.tip}${plan.behind ? " (catching up)" : ""}, all headers verified`,
+  );
+  console.log(
+    `  signatures   ${tipHash ? "a quorum of the trusted validators signed the last block" : "NOT CHECKED: set ROX_VALIDATORS"}`,
   );
   console.log(`  blockHash    ${built.blockHash}`);
   console.log(`  windowRoot   ${built.windowRoot}`);
@@ -71,6 +77,8 @@ async function run(
       "anchoring is off: set ANCHORING_ENABLED=true to submit anchors",
     );
   const signer = createSigner(config);
+  if (!config.validators.length)
+    throw new Error("ROX_VALIDATORS is required to submit anchors");
   if (!config.databaseUrl) throw new Error("DATABASE_URL is required");
   await checkSetup(rox, anchors, config);
 

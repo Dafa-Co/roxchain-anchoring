@@ -15,6 +15,7 @@ import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Contract, ContractFactory, JsonRpcProvider, NonceManager, Wallet } from 'ethers';
 import { Alerter, AnchorReader, JsonRpc, ROXCHAIN_ANCHOR_ABI, encodeAnchorCall } from '../packages/core/src/index.ts';
+import { parseValidators } from '../packages/relayer/src/config.ts';
 import { Relayer, checkSetup } from '../packages/relayer/src/relayer.ts';
 import type { AnchorSigner, SubmissionStatus } from '../packages/relayer/src/signer.ts';
 import { PgStore } from '../packages/relayer/src/store.ts';
@@ -25,6 +26,7 @@ const env = (name: string): string => {
   return v;
 };
 const contract = env('ANCHOR_CONTRACT');
+const validators = parseValidators(env('ROX_VALIDATORS'));
 const provider = new JsonRpcProvider(env('BASE_RPC_URL'), undefined, { cacheTimeout: -1 });
 const rox = new JsonRpc(env('ROX_RPC_URL'));
 const anchors = new AnchorReader(new JsonRpc(env('BASE_RPC_URL')), contract);
@@ -107,7 +109,7 @@ const makeRelayer = (signer: AnchorSigner) =>
     rox, anchors, store, signer, alerter: new Alerter('integration'),
     settings: {
       baseChainId: 84532n, contract, intervalMs: 3000, safetyMargin: 2n, maxWindow: 1000n,
-      stuckAfterMs: 60_000, lagAfterMs: 120_000,
+      stuckAfterMs: 60_000, lagAfterMs: 120_000, validators,
     },
   });
 async function runUntil(relayer: Relayer, done: () => Promise<boolean>): Promise<void> {
@@ -214,9 +216,16 @@ test('relayer dry run prints the next anchor and refuses to submit', async () =>
       c.stderr.on('data', (d) => (text += d));
       c.on('close', (code) => resolve({ code, text }));
     });
+  // Without a new block behind the safety margin there is nothing to print.
+  const { lastBlockNumber } = (await anchors.snapshot('latest'))!;
+  for (let i = 0; i < 60 && (await rox.blockNumber()) <= lastBlockNumber + 2n; i++) await sleep(500);
   const dry = await run(['--dry-run']);
   assert.equal(dry.code, 0, dry.text);
   assert.match(dry.text, /callData +0x/);
+  assert.match(dry.text, /a quorum of the trusted validators signed/);
+  assert.match((await run(['--dry-run'], { ROX_VALIDATORS: '' })).text, /NOT CHECKED/);
+  const stranger = '0:0x' + '42'.repeat(20);
+  assert.equal((await run(['--dry-run'], { ROX_VALIDATORS: stranger })).code, 1, 'wrong validators');
   assert.match((await run([])).text, /anchoring is off/);
   assert.match((await run([], { ANCHORING_ENABLED: 'true' })).text, /CUSTODY_API_URL, CUSTODY_API_KEY and CUSTODY_WALLET_ID are required/);
 });
@@ -267,7 +276,7 @@ test('after a false anchor: the relayer halts, and a replacement contract takes 
       alerter: new Alerter('integration'),
       settings: {
         baseChainId: 84532n, contract: replacement, intervalMs: 3000, safetyMargin: 2n, maxWindow: 1000n,
-        stuckAfterMs: 60_000, lagAfterMs: 120_000,
+        stuckAfterMs: 60_000, lagAfterMs: 120_000, validators,
       },
     });
     await runUntil(relayer, async () => (await newStore.get(0n))?.status === 'FINALIZED');

@@ -47,6 +47,8 @@ ROX_GENESIS_HASH="$(cast block 0 --rpc-url "$ROX" -f hash)"
 ANCHOR_ADMIN="$(cast wallet address "$(key 1)")"
 ANCHOR_SUBMITTER="$(cast wallet address "$(key 2)")"
 export ROX_GENESIS_HASH ANCHOR_ADMIN ANCHOR_SUBMITTER
+# From the devnet's own node: fine for a test, never for a real network.
+ROX_VALIDATORS="0:$(cast rpc --rpc-url "$ROX" qbft_getValidatorsByBlockNumber latest | tr -d '[]" ')"; export ROX_VALIDATORS
 DEPLOY_OUT="$(cd contracts && forge script script/Deploy.s.sol --rpc-url "$BASE" --broadcast --private-key "$(key 0)" 2>&1)" \
   || { echo "$DEPLOY_OUT" >&2; exit 1; }
 ANCHOR_CONTRACT="$(sed -n 's/^ *RoxChainAnchor: *\(0x[0-9a-fA-F]\{40\}\).*/\1/p' <<<"$DEPLOY_OUT" | head -1)"

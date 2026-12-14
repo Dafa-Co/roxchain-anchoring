@@ -47,7 +47,7 @@ Each block contains the hash of the block before it. Changing an old block chang
 ### The life of one anchor
 
 1. The relayer picks the next range of blocks, staying 2 blocks behind the newest one.
-2. It recalculates every block hash in the range itself and checks that each block links to the one before.
+2. It checks that enough of the trusted validators signed the last block of the range, recalculates every block hash itself, and checks that each block links to the one before.
 3. It saves the exact call in its database, **before** sending anything.
 4. RoxCustody simulates the call, signs it and sends it to Base.
 5. The relayer reads the contract until the anchor is there and Base has finalized it.
@@ -69,6 +69,7 @@ If the submitter key were stolen, the thief could add false new anchors but coul
 - **RoxCustody is down:** the relayer waits, alerts after three failures, and continues when custody is back.
 - **Two relayers are started on the same database:** a database lock refuses the second one.
 - **RoxChain's blocks do not add up:** the relayer alerts, submits nothing and reads them again. If they are still wrong, it stops until a person has looked.
+- **A block names validators we do not trust:** the relayer alerts and anchors nothing until `ROX_VALIDATORS` is updated. See [The validator list](#the-validator-list).
 - **Base holds a different anchor than ours:** the relayer stops and alerts at once. A person must look before restarting it.
 
 ## 3. What has been tested
@@ -391,6 +392,7 @@ Do all of this on **Base Sepolia** first (`BASE_CHAIN_ID=84532`), then on **Base
    | Setting | Meaning |
    |---|---|
    | `ROX_RPC_URL`, `ROX_CHAIN_ID` | RoxChain node, and `20260` |
+   | `ROX_VALIDATORS` | Who signs RoxChain blocks. See [The validator list](#the-validator-list) |
    | `BASE_RPC_URL`, `BASE_CHAIN_ID` | Base node, and `84532` or `8453` |
    | `ANCHOR_CONTRACT` | The address from step 2 |
    | `POSTGRES_PASSWORD` | For the database that Docker Compose starts. Letters and digits only |
@@ -404,6 +406,8 @@ Do all of this on **Base Sepolia** first (`BASE_CHAIN_ID=84532`), then on **Base
    ```bash
    docker compose run --rm --no-deps relayer --dry-run
    ```
+
+   The `signatures` line must say that a quorum of the trusted validators signed.
 
 6. **Start anchoring:** set `ANCHORING_ENABLED=true` in `.env`, then:
 
@@ -436,11 +440,34 @@ The relayer serves two pages on port 9464:
 | Alert | What to do |
 |---|---|
 | `RoxChain data does not add up, reading it again` | Nothing if it happens once. If it keeps coming back, check the RoxChain node |
+| `not anchoring: ... names validators` | Ask whoever runs the validators whether they changed. If yes, update `ROX_VALIDATORS`. If no, the RoxChain node cannot be trusted |
 | `anchoring stopped` | Find out why before restarting: RoxChain data did not add up, or Base holds an anchor we did not make |
 | `the contract accepts X, but the signer is Y` | The wrong wallet is configured, or the admin replaced the submitter |
 | `has not landed ... after submission` | Check the transaction in RoxCustody, and the wallet's ETH balance |
 | `no anchor was finalized for ...` | Check the relayer log, RoxCustody and the Base RPC |
 | `RoxCustody rejected the API key` | The key was probably deleted because two programs used it. Generate a new one and find the second program |
+
+### The validator list
+
+The relayer anchors only blocks that enough RoxChain validators signed: 3 of 4, for example. `ROX_VALIDATORS` says who they are, with the first block each list applies to:
+
+```
+ROX_VALIDATORS=0:<address>,<address>,<address>,<address>
+```
+
+**Whoever runs the validators must confirm the list from their own records.** A list taken only from a RoxChain node protects against nothing, because a compromised node can name its own validators. To get a list to compare with:
+
+```bash
+node tools/list-validators.ts --rpc https://ro-dev.roxchain.io
+```
+
+**When the validators change**, add the new list after a semicolon, with the first block it applies to, and restart the relayer. Keep the earlier ones, which are needed to anchor older blocks:
+
+```
+ROX_VALIDATORS=0:<old addresses>;1900000:<new addresses>
+```
+
+Until then the relayer waits and sends an alert, so agree on this before each change. Nothing is lost: the waiting blocks are anchored afterwards.
 
 ### Replace the contract
 

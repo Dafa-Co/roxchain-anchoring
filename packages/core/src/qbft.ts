@@ -81,8 +81,11 @@ export function extraDataForOnchainHash(extraData: string): string {
  */
 export function qbftHeaderRlp(h: RpcBlockHeader): string {
   const number = BigInt(h.number);
-  const extraData = number === 0n ? h.extraData : extraDataForOnchainHash(h.extraData);
+  return headerRlp(h, number === 0n ? h.extraData : extraDataForOnchainHash(h.extraData));
+}
 
+/** The same encoding with any extraData; the validators' signatures use a different one (seals.ts). */
+export function headerRlp(h: RpcBlockHeader, extraData: string): string {
   const fields: string[] = [
     h.parentHash,
     h.sha3Uncles,

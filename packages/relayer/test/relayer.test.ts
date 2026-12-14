@@ -1,13 +1,13 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { keccak256 } from 'ethers';
+import { SigningKey, id, keccak256 } from 'ethers';
 import { Pool } from 'pg';
-import { Alerter } from '../../core/src/index.ts';
-import type { AlertSeverity } from '../../core/src/index.ts';
-import { FakeAnchors, FakeRox } from '../../core/test/support/fakes.ts';
+import { Alerter, computeQbftBlockHash } from '../../core/src/index.ts';
+import type { AlertSeverity, ValidatorSet } from '../../core/src/index.ts';
+import { FakeAnchors, FakeRox, VALIDATORS, addressesOf, nameValidators, seal } from '../../core/test/support/fakes.ts';
 import { planWindow } from '../src/builder.ts';
-import { loadConfig } from '../src/config.ts';
+import { loadConfig, parseValidators } from '../src/config.ts';
 import { mapCustodyStatus } from '../src/custody-signer.ts';
 import { renderMetrics } from '../src/http.ts';
 import { Relayer, checkSetup } from '../src/relayer.ts';
@@ -31,7 +31,7 @@ class RecordingAlerter extends Alerter {
   has = (prefix: string) => this.raised.some((r) => r.key.startsWith(prefix));
 }
 
-async function setup(store: AnchorStore, opts: { blocks?: number; maxWindow?: bigint } = {}) {
+async function setup(store: AnchorStore, opts: { blocks?: number; maxWindow?: bigint; validators?: ValidatorSet[] } = {}) {
   const rox = new FakeRox(opts.blocks ?? 13);
   const anchors = new FakeAnchors(rox.blocks[0]!.hash);
   const signer = new ScriptedSigner(anchors);
@@ -44,6 +44,7 @@ async function setup(store: AnchorStore, opts: { blocks?: number; maxWindow?: bi
       settings: {
         baseChainId: 84532n, contract: '0x' + 'c0'.repeat(20), intervalMs: 10 * MIN, safetyMargin: 2n,
         maxWindow: opts.maxWindow ?? 1000n, stuckAfterMs: 15 * MIN, lagAfterMs: 60 * MIN, headerBatchSize: 4,
+        validators: opts.validators ?? [{ from: 0n, validators: VALIDATORS }],
       },
     });
   return { rox, anchors, signer, alerter, clock, store, start };
@@ -319,6 +320,58 @@ for (const [name, makeStore] of backends) {
     assert.equal(signer.submissions.length, 1);
   });
 
+  t('a false chain that links but is not signed: halt, nothing stored', async (store) => {
+    const { signer, start, rox } = await setup(store);
+    rox.tamper(6, 'chain'); // every hash and link is right; only the signatures are missing
+    const r = start();
+    await r.tick();
+    await r.tick();
+    assert.match(r.state.halted!, /block 10 is signed by 0 trusted validators, 3 are needed/);
+    assert.equal(signer.submissions.length, 0);
+    assert.equal(await store.get(0n), null);
+  });
+
+  t('other validators than the trusted ones: alert and hold, then continue once configured', async (store) => {
+    const { signer, start, alerter, rox } = await setup(store);
+    const others = [1, 2, 3, 4].map((i) => new SigningKey(id(`new validator ${i}`)));
+    for (let i = 8; i < rox.blocks.length; i++) {
+      const h = nameValidators({ ...rox.blocks[i]!, parentHash: rox.blocks[i - 1]!.hash }, addressesOf(others));
+      h.hash = computeQbftBlockHash(h);
+      rox.blocks[i] = seal(h, others);
+    }
+    const r = start();
+    rox.requested = 0;
+    await r.tick();
+    await r.tick();
+    await r.tick();
+    assert.equal(r.state.halted, null);
+    assert.ok(alerter.raised.some((a) => a.key === 'validators' && a.severity === 'critical'));
+    assert.equal(signer.submissions.length, 0);
+    assert.equal(rox.requested, 3, 'one header per tick, not the whole window');
+
+    const updated = (await setup(store, { validators: [{ from: 0n, validators: VALIDATORS }, { from: 8n, validators: addressesOf(others) }] })).start();
+    (updated as unknown as { rox: FakeRox }).rox.blocks = rox.blocks;
+    await updated.tick();
+    assert.equal((await store.get(0n))!.status, 'SUBMITTED');
+  });
+
+  t('the node shows a signed block first and another one in the window: halt', async (store) => {
+    const { signer, start, rox } = await setup(store);
+    const honest = rox.blocks;
+    const headers = rox.headers.bind(rox);
+    rox.tamper(6, 'chain');
+    const forged = rox.blocks;
+    rox.headers = async (from, to) => {
+      rox.blocks = from === to ? honest : forged;
+      return headers(from, to);
+    };
+    const r = start();
+    await r.tick();
+    await r.tick();
+    assert.match(r.state.halted!, /two different blocks 10/);
+    assert.equal(signer.submissions.length, 0);
+  });
+
   t('someone else filled our seq with other data: halt', async (store) => {
     const { start, anchors } = await setup(store);
     const r = start();
@@ -384,6 +437,7 @@ test('a halt alert that was not delivered is sent again', async (t) => {
     settings: {
       baseChainId: 84532n, contract: '0x' + 'c0'.repeat(20), intervalMs: 10 * MIN, safetyMargin: 2n,
       maxWindow: 1000n, stuckAfterMs: 15 * MIN, lagAfterMs: 60 * MIN,
+      validators: [{ from: 0n, validators: VALIDATORS }],
     },
   });
   const sent = () => post.mock.calls.filter((c) => JSON.parse(String(c.arguments[1]!.body)).key === 'halted').length;
@@ -433,6 +487,17 @@ test('config: defaults, and every problem reported at once', () => {
     () => loadConfig({ ...good, ROX_RPC_URL: 'ftp://x', ANCHOR_CONTRACT: '0x12', MAX_WINDOW: '0', BASE_CHAIN_ID: '' }),
     (e: Error) => ['ROX_RPC_URL', 'ANCHOR_CONTRACT', 'MAX_WINDOW', 'BASE_CHAIN_ID'].every((n) => e.message.includes(n)),
   );
+});
+
+test('config: validator sets', () => {
+  const [a, b] = VALIDATORS as [string, string];
+  assert.deepEqual(parseValidators(`0: ${a.toLowerCase()}, ${b} ;\n1200:${a}`), [
+    { from: 0n, validators: [a, b] }, { from: 1200n, validators: [a] },
+  ]);
+  for (const bad of [a, `0:${a},${a}`, `5:${a};5:${b}`, '0:', `0:${a};`, '0:0x12']) assert.throws(() => parseValidators(bad), Error, bad);
+  const env = { ROX_RPC_URL: 'http://rox', ROX_CHAIN_ID: '1', BASE_RPC_URL: 'http://base', BASE_CHAIN_ID: '2', ANCHOR_CONTRACT: '0x' + 'c0'.repeat(20) };
+  assert.deepEqual(loadConfig(env).validators, []);
+  assert.throws(() => loadConfig({ ...env, ROX_VALIDATORS: 'x' }), /ROX_VALIDATORS is not valid/);
 });
 
 test('config: custody settings are all or nothing', () => {

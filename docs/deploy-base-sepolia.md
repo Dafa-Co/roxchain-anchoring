@@ -88,6 +88,7 @@ The first four must match the values from step 2, and `MAX_STEP` must be 10000. 
    | `ANCHORING_ENABLED` | `false` for now |
    | `ROX_RPC_URL` | `https://ro-dev.roxchain.io` |
    | `ROX_CHAIN_ID` | `20260` |
+   | `ROX_VALIDATORS` | Who signs RoxChain blocks, confirmed by whoever runs the validators. See [The validator list](guide.md#the-validator-list) |
    | `BASE_RPC_URL` | `https://sepolia.base.org` |
    | `BASE_CHAIN_ID` | `84532` |
    | `ANCHOR_CONTRACT` | The address from step 4 |
@@ -101,6 +102,6 @@ The first four must match the values from step 2, and `MAX_STEP` must be 10000. 
    node --env-file=.env packages/relayer/src/main.ts --dry-run
    ```
 
-   The `submitter` it prints must be your anchoring vault's wallet. A dry run does not contact RoxCustody, so it does not test the API key.
+   The `signatures` line must say that a quorum signed. The `submitter` must be your anchoring vault's wallet. A dry run does not contact RoxCustody, so it does not test the API key.
 
 To start anchoring, the relayer also needs a database and `ANCHORING_ENABLED=true`. Continue with step 6 of section 7 in the [guide](guide.md).

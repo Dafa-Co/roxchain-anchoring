@@ -1,6 +1,7 @@
 import {
   ChainMismatchError,
   GENESIS_PREV_ANCHOR_HASH,
+  ValidatorSetError,
   computeAnchorHash,
   walkHeaders,
 } from "@roxchain-anchor/core";
@@ -10,8 +11,9 @@ import type {
   AnchorSnapshot,
   AnchorSource,
   RoxSource,
+  ValidatorSet,
 } from "@roxchain-anchor/core";
-import { buildAnchor, planWindow } from "./builder.ts";
+import { buildAnchor, planWindow, verifyTip } from "./builder.ts";
 import type { AnchorSigner, SubmissionStatus } from "./signer.ts";
 import type { AnchorRow, AnchorStore } from "./store.ts";
 
@@ -21,6 +23,8 @@ export interface RelayerSettings {
   intervalMs: number;
   safetyMargin: bigint;
   maxWindow: bigint;
+  /** Who may sign RoxChain blocks. Must not come from the RoxChain node. */
+  validators: readonly ValidatorSet[];
   /** Alert if a submission has not landed for this long. */
   stuckAfterMs: number;
   /** Alert if no anchor was finalized for this long. */
@@ -100,6 +104,7 @@ export async function checkSetup(
  *  - a new attempt (new idempotency key) only after the signer reports a final
  *    failure AND the contract still expects this seq;
  *  - inclusion and finality come from contract state, never from the signer;
+ *  - only a block signed by a quorum of the trusted validators is anchored;
  *  - RoxChain headers that do not add up are read once more before halting. Only
  *    a good read resets this: an RPC failure says nothing about the data.
  */
@@ -350,6 +355,26 @@ export class Relayer {
       this.now() - newest.preparedAt.getTime() >= this.settings.intervalMs;
     if (!due && !plan.behind) return null;
 
+    // First, because it needs one header: a wrong validator list must not cost a whole window per tick.
+    let tipHash: string;
+    try {
+      tipHash = await verifyTip(
+        this.rox,
+        plan.tip,
+        this.settings.validators,
+        latest.roxGenesisHash,
+      );
+    } catch (e) {
+      if (!(e instanceof ValidatorSetError)) throw e;
+      await this.alerter.raise(
+        "validators",
+        "critical",
+        `not anchoring: ${e.message}. If the validators really changed, update ROX_VALIDATORS`,
+      );
+      return null;
+    }
+    this.alerter.clear("validators");
+
     let previous: AnchorRecord | null = null;
     if (latest.hasAnchor) {
       const seq = latest.nextSeq - 1n;
@@ -359,6 +384,7 @@ export class Relayer {
       this.rox,
       plan,
       previous,
+      tipHash,
       this.settings.headerBatchSize,
     );
     this.mismatchSeen = false;

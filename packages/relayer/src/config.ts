@@ -1,4 +1,5 @@
 import { getAddress } from "ethers";
+import type { ValidatorSet } from "@roxchain-anchor/core";
 
 export interface RelayerConfig {
   enabled: boolean;
@@ -17,8 +18,28 @@ export interface RelayerConfig {
   httpHost: string;
   httpPort: number;
   alertWebhookUrl: string | undefined;
+  /** Who may sign RoxChain blocks. Empty if not set; needed to submit. */
+  validators: ValidatorSet[];
   /** Undefined unless all CUSTODY_* variables are set; only needed to submit. */
   custody: { apiUrl: string; apiKey: string; walletId: number } | undefined;
+}
+
+/**
+ * `<first block>:<address>,<address>;<first block>:...`, one entry for each time
+ * the validators changed. A mistake here must not pass, so nothing is guessed.
+ */
+export function parseValidators(text: string): ValidatorSet[] {
+  const sets = text.split(";").map((entry) => {
+    const match = /^\s*(\d+)\s*:(.+)$/s.exec(entry);
+    if (!match) throw new Error("expected <first block>:<address>,<address>");
+    const validators = match[2]!.split(",").map((a) => getAddress(a.trim()));
+    if (new Set(validators).size !== validators.length)
+      throw new Error("an address is listed twice in one set");
+    return { from: BigInt(match[1]!), validators };
+  });
+  if (sets.some((s, i) => i > 0 && s.from <= sets[i - 1]!.from))
+    throw new Error("the first blocks must be ascending");
+  return sets;
 }
 
 /** Read configuration from the environment; reports every problem at once. */
@@ -54,6 +75,13 @@ export function loadConfig(
   } catch {
     problems.push("ANCHOR_CONTRACT is not a valid address");
   }
+  let validators: ValidatorSet[] = [];
+  try {
+    const v = env.ROX_VALIDATORS?.trim();
+    if (v) validators = parseValidators(v);
+  } catch (e) {
+    problems.push(`ROX_VALIDATORS is not valid: ${(e as Error).message}`);
+  }
   const custodyVars = [
     "CUSTODY_API_URL",
     "CUSTODY_API_KEY",
@@ -85,6 +113,7 @@ export function loadConfig(
     httpHost: env.HTTP_HOST?.trim() || "127.0.0.1",
     httpPort: int("HTTP_PORT", 9464),
     alertWebhookUrl: env.ALERT_WEBHOOK_URL?.trim() || undefined,
+    validators,
     custody,
   };
   if (problems.length)

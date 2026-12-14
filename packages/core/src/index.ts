@@ -6,6 +6,14 @@ export {
 } from "./qbft.ts";
 export type { RpcBlockHeader } from "./qbft.ts";
 export {
+  ValidatorSetError,
+  commitSealHash,
+  headerValidators,
+  quorum,
+  verifyCommitSeals,
+} from "./seals.ts";
+export type { ValidatorSet } from "./seals.ts";
+export {
   blockLeaf,
   windowRoot,
   windowProof,
