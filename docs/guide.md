@@ -68,7 +68,8 @@ If the submitter key were stolen, the thief could add false new anchors but coul
 - **The relayer crashes:** it continues from its database. A repeated request returns the same custody transaction, so no duplicate is sent.
 - **RoxCustody is down:** the relayer waits, alerts after three failures, and continues when custody is back.
 - **Two relayers are started on the same database:** a database lock refuses the second one.
-- **RoxChain's blocks do not link, or Base holds a different anchor than ours:** the relayer stops and alerts. A person must look before restarting it.
+- **RoxChain's blocks do not add up:** the relayer alerts, submits nothing and reads them again. If they are still wrong, it stops until a person has looked.
+- **Base holds a different anchor than ours:** the relayer stops and alerts at once. A person must look before restarting it.
 
 ## 3. What has been tested
 
@@ -434,6 +435,7 @@ The relayer serves two pages on port 9464:
 
 | Alert | What to do |
 |---|---|
+| `RoxChain data does not add up, reading it again` | Nothing if it happens once. If it keeps coming back, check the RoxChain node |
 | `anchoring stopped` | Find out why before restarting: RoxChain data did not add up, or Base holds an anchor we did not make |
 | `the contract accepts X, but the signer is Y` | The wrong wallet is configured, or the admin replaced the submitter |
 | `has not landed ... after submission` | Check the transaction in RoxCustody, and the wallet's ETH balance |

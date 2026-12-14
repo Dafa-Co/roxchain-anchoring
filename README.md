@@ -166,8 +166,8 @@ How the loop stays safe:
 - A new attempt is made only after the signer reports a final failure and the
   contract still expects that `seq`.
 - Inclusion and finality are read from the contract. The signer's word is a hint.
-- It **halts** and alerts if RoxChain headers do not add up, or if Base holds a
-  different anchor than the one stored. Restart it after someone has looked.
+- It **halts** and alerts if RoxChain headers do not add up twice in a row, or if
+  Base holds a different anchor than the one stored. Restart it after someone has looked.
 
 `/metrics` (Prometheus) and `/health` are on port 9464.
 

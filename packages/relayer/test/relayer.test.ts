@@ -236,11 +236,66 @@ for (const [name, makeStore] of backends) {
     assert.equal((await store.get(0n))!.status, 'FINALIZED');
   });
 
+  t('one bad read: alert, read again, then anchor normally', async (store) => {
+    const { signer, start, alerter, rox } = await setup(store);
+    const good = rox.blocks;
+    rox.tamper(6, 'block');
+    const r = start();
+    await r.tick();
+    assert.equal(r.state.halted, null);
+    assert.deepEqual(alerter.raised, [{ key: 'mismatch', severity: 'high' }]);
+    assert.equal(signer.submissions.length, 0);
+    assert.equal(await store.get(0n), null, 'nothing was stored');
+    rox.blocks = good;
+    await r.tick();
+    assert.equal(r.state.halted, null);
+    assert.equal((await store.get(0n))!.status, 'SUBMITTED');
+  });
+
+  t('a good read in between starts the count again', async (store) => {
+    const { signer, start, rox, clock } = await setup(store);
+    const r = start();
+    const flip = (bad: boolean) => {
+      const good = rox.blocks;
+      if (bad) rox.tamper(good.length - 4, 'block');
+      return () => void (rox.blocks = good);
+    };
+    let restore = flip(true);
+    await r.tick();
+    restore();
+    await r.tick();
+    signer.mine();
+    rox.grow(10);
+    clock.t += 10 * MIN;
+    restore = flip(true);
+    await r.tick();
+    assert.equal(r.state.halted, null, 'the first bad read since the last good one');
+    restore();
+    await r.tick();
+    assert.equal((await store.get(1n))!.status, 'SUBMITTED');
+  });
+
+  t('an RPC failure between two bad reads does not start the count again', async (store) => {
+    const { signer, start, rox } = await setup(store);
+    rox.tamper(6, 'block');
+    const r = start();
+    await r.tick();
+    rox.down = true;
+    await r.tick();
+    assert.equal(r.state.halted, null);
+    rox.down = false;
+    await r.tick();
+    assert.ok(r.state.halted);
+    assert.equal(signer.submissions.length, 0);
+  });
+
   t('tampered RoxChain headers: halt, nothing submitted, stays halted', async (store) => {
     for (const rehash of ['none', 'block'] as const) {
       const { signer, start, alerter, rox } = await setup(store);
       rox.tamper(6, rehash);
       const r = start();
+      await r.tick();
+      assert.equal(r.state.halted, null, 'read again first');
       await r.tick();
       assert.ok(r.state.halted);
       assert.ok(alerter.raised.some((a) => a.key === 'halted' && a.severity === 'critical'));
@@ -258,6 +313,7 @@ for (const [name, makeStore] of backends) {
     rox.tamper(5, 'chain');
     rox.grow(10);
     clock.t += 10 * MIN;
+    await r.tick();
     await r.tick();
     assert.match(r.state.halted!, /does not link/);
     assert.equal(signer.submissions.length, 1);
@@ -330,18 +386,20 @@ test('a halt alert that was not delivered is sent again', async (t) => {
       maxWindow: 1000n, stuckAfterMs: 15 * MIN, lagAfterMs: 60 * MIN,
     },
   });
+  const sent = () => post.mock.calls.filter((c) => JSON.parse(String(c.arguments[1]!.body)).key === 'halted').length;
   rox.tamper(6, 'block');
   await r.tick();
+  await r.tick();
   assert.ok(r.state.halted);
-  assert.equal(post.mock.callCount(), 1);
+  assert.equal(sent(), 1);
   up = true;
   await r.tick();
-  assert.equal(post.mock.callCount(), 2, 'tried again after the failure');
+  assert.equal(sent(), 2, 'tried again after the failure');
   await r.tick();
-  assert.equal(post.mock.callCount(), 2, 'delivered: not repeated yet');
+  assert.equal(sent(), 2, 'delivered: not repeated yet');
   clock.t += 60 * MIN;
   await r.tick();
-  assert.equal(post.mock.callCount(), 3, 'repeated every hour while halted');
+  assert.equal(sent(), 3, 'repeated every hour while halted');
   assert.equal(signer.submissions.length, 0);
 });
 

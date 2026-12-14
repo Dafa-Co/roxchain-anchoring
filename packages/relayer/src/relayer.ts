@@ -99,7 +99,9 @@ export async function checkSetup(
  *  - one anchor in flight: seq + 1 is built only once seq is in the contract;
  *  - a new attempt (new idempotency key) only after the signer reports a final
  *    failure AND the contract still expects this seq;
- *  - inclusion and finality come from contract state, never from the signer.
+ *  - inclusion and finality come from contract state, never from the signer;
+ *  - RoxChain headers that do not add up are read once more before halting. Only
+ *    a good read resets this: an RPC failure says nothing about the data.
  */
 export class Relayer {
   readonly state: RelayerState = {
@@ -120,6 +122,8 @@ export class Relayer {
   private readonly settings: RelayerSettings;
   private readonly now: () => number;
   private lastFinalChange: number;
+  /** The last read of RoxChain headers did not add up; a second one in a row halts. */
+  private mismatchSeen = false;
 
   constructor(deps: {
     rox: RoxSource;
@@ -149,7 +153,14 @@ export class Relayer {
       this.alerter.clear("errors");
     } catch (e) {
       const message = (e as Error).message;
-      if (e instanceof HaltError || e instanceof ChainMismatchError) {
+      if (e instanceof ChainMismatchError && !this.mismatchSeen) {
+        this.mismatchSeen = true;
+        await this.alerter.raise(
+          "mismatch",
+          "high",
+          `RoxChain data does not add up, reading it again before stopping: ${message}`,
+        );
+      } else if (e instanceof HaltError || e instanceof ChainMismatchError) {
         this.state.halted = message;
         await this.alertHalted();
       } else {
@@ -350,6 +361,8 @@ export class Relayer {
       previous,
       this.settings.headerBatchSize,
     );
+    this.mismatchSeen = false;
+    this.alerter.clear("mismatch");
     if (built.seq !== latest.nextSeq)
       throw new Error(
         `built anchor ${built.seq}, the contract expects ${latest.nextSeq}`,
