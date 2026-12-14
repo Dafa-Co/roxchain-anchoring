@@ -1,6 +1,8 @@
 # Improvement plan
 
-Eight changes from the design review of 14 December 2026. Steps 1 to 5 come before the first public deployment (Base Sepolia). Steps 6 to 8 can follow it.
+Nine changes from the design review of 14 December 2026. Steps 1 to 5 come before the first public deployment (Base Sepolia). Steps 6 to 9 can follow it.
+
+RoxChain is a private chain with one public node for now, so nothing before Base Sepolia depends on a second node.
 
 The architecture stays as it is: the contract is the source of truth, the exact call is stored before it is sent, and one anchor is in flight at a time.
 
@@ -11,12 +13,13 @@ The architecture stays as it is: the contract is the source of truth, the exact 
 | 1 | Repeat the halt alert | The most important alert can be lost | S | |
 | 2 | Run the Postgres tests in CI | The real store is never tested there | S | |
 | 3 | Limit how far one anchor can advance, and rehearse replacing the contract | One bad submission can block the contract for good | M | |
-| 4 | Compare with a second RoxChain node, and recheck before halting | One node can mislead or stop the relayer | M | 1 |
-| 5 | Verify the validators' signatures | Two nodes can still both be wrong | L | 4 |
+| 4 | Recheck before halting | One bad reply stops the relayer until a person restarts it | S | 1 |
+| 5 | Verify the validators' signatures | The relayer trusts a single RoxChain node | L | 4 |
 | | **Base Sepolia** | | | 1 to 5 |
 | 6 | Fetch headers in parallel | Catch-up takes about 90 minutes | S | |
 | 7 | Save the watcher's progress | Every restart begins again at genesis | M | |
 | 8 | Check one block with a Merkle proof | One check can read 10,000 headers | L | |
+| 9 | Optional: compare with a second RoxChain node | A second source, once one is available | M | 4 |
 
 Rough sizes: S is up to half a day, M is 1 to 2 days, L is 3 to 5 days. Make each step its own pull request.
 
@@ -25,8 +28,8 @@ Rough sizes: S is up to half a day, M is 1 to 2 days, L is 3 to 5 days. Make eac
 | Decision | Needed for | Suggestion |
 |---|---|---|
 | Most blocks one anchor may advance. It cannot be changed after deployment | Step 3 | 10,000, the same as `MAX_WINDOW` |
-| Who runs the second RoxChain node | Step 4 | A different operator and host from the first |
 | Who confirms the validator list, and how changes are announced | Step 5 | The RoxChain operators, before each change |
+| Which node can be the second one | Step 9 | A validator reached over the private network. It need not be public |
 
 ## Before Base Sepolia
 
@@ -79,33 +82,24 @@ Also correct the security section of the README. It says that the admin replacin
 - Contract tests cover exactly `MAX_STEP`, one block more, the first anchor, and `2^64 - 1`.
 - The replacement procedure is in `docs/guide.md` and has been carried out once on the local setup.
 
-### 4. Compare with a second RoxChain node
+### 4. Recheck before halting
 
-**Problem.** The relayer checks that blocks link together, but a compromised node can serve a false continuation that also links. The relayer would anchor it permanently. In the other direction, one malformed reply halts the relayer until a person restarts it.
+**Problem.** One malformed reply from the RoxChain node halts the relayer until a person restarts it.
 
-**Change**
-- Add the setting `ROX_CHECK_RPC_URL`. Without it, the relayer starts but logs a warning. Treat it as required in production.
-- `checkSetup`: check the second node's chain id and genesis block too.
-- `Relayer.prepare`: before storing the anchor, read the window's last block from the second node, recompute its hash and compare. That block commits to every earlier one, so one header is enough.
-- Do not halt on the first mismatch. Alert, read again on the next tick, and halt if it happens twice in a row.
+**Change**, in `packages/relayer/src/relayer.ts`:
+- On the first mismatch in RoxChain data, alert and submit nothing. Read again on the next tick, and halt if it fails again.
+- A successful read in between starts the count again. An RPC failure does not, because it says nothing about the data.
 - Keep halting at once when Base holds a different anchor from the one stored.
 
-| The second node | Result |
-|---|---|
-| Agrees | Store and submit the anchor |
-| Is down, or does not have the block yet | Submit nothing, try again on the next tick |
-| Disagrees once | Alert, submit nothing, read both again |
-| Disagrees twice in a row | Halt |
-
-This makes anchoring depend on both nodes being up. That is the right choice here: a late anchor can be added later, but a false one cannot be removed.
-
 **Done when**
-- Tests cover each row of the table, and one malformed reply followed by a good one.
+- Tests cover one bad reply followed by a good one, two bad replies in a row, and an RPC failure between two bad replies.
 - The existing tests that expect a halt after one tick are updated.
 
 ### 5. Verify the validators' signatures
 
-**Problem.** Two nodes can share an operator or a fault. The signatures show that the validators themselves committed the block.
+**Problem.** The relayer reads one RoxChain node. It checks that blocks link together, but a compromised node can serve a false continuation that also links, and the relayer would anchor it permanently.
+
+The signatures show that the validators themselves committed the block. The node cannot forge them, so this works with a single node.
 
 **Feasibility.** Already confirmed on the headers in `test-vectors/`: all 20 real RoxChain blocks and all 20 signed devnet blocks have 3 valid signatures from 4 validators, which is the quorum.
 
@@ -117,11 +111,11 @@ This makes anchoring depend on both nodes being up. That is the right choice her
 
 Only the last block needs this, because it commits to all the earlier ones.
 
-**The trusted list must not come from the header being checked**, since a false header can name its own validators. Keep it in configuration, as a list of sets with the first block each applies to. Catch-up needs this: old blocks may have been signed by a different set.
+**The trusted list must not come from the header being checked**, since a false header can name its own validators. The RoxChain operators must confirm it from their own records, not from the public node. Keep it in configuration, as a list of sets with the first block each applies to. Catch-up needs this: old blocks may have been signed by a different set.
 
 **Change**
 - New file `packages/core/src/seals.ts` with the check above.
-- A tool that scans RoxChain and prints every change of validators, so the operators can confirm the list.
+- A tool that scans RoxChain and prints every change of validators, so the operators can compare it with their records.
 - `Relayer.prepare`: run the check before storing the anchor. If the header names a different set from the trusted one, alert and wait for the configuration to be updated. If the quorum is missing, treat it as a mismatch, as in step 4.
 - The test fakes re-hash copied headers, which makes their signatures invalid. Have them sign with test keys.
 - Add the signed hash to `spec/SPEC.md`.
@@ -130,14 +124,16 @@ Only the last block needs this, because it commits to all the earlier ones.
 - Both vector files pass.
 - Tests reject a missing quorum, the same signature twice, a signer outside the list, and a header that lists its own validators.
 
-This protects the relayer, not the contract: a stolen submitter key can still bypass it. Checking signatures inside the contract would close that gap and remains the plan for a later version.
+This does not help if a quorum of the validators is compromised: they can sign a false block.
+
+It also protects the relayer, not the contract: a stolen submitter key can still bypass it. Checking signatures inside the contract would close that gap and remains the plan for a later version.
 
 ## Ready for Base Sepolia
 
 - [ ] Steps 1 to 5 are merged and CI passes, with no skipped tests.
 - [ ] `npm run test:integration` passes.
 - [ ] The contract replacement has been rehearsed.
-- [ ] The second node and the trusted validator list are in place.
+- [ ] The RoxChain operators have confirmed the trusted validator list.
 - [ ] A test alert has reached the people who must act on it.
 
 ## After Base Sepolia
@@ -194,6 +190,25 @@ This protects the relayer, not the contract: a stolen submitter key can still by
 - Tests reject a changed header, window root, proof, position and anchor number.
 - Windows of 1 block, the first window, and sizes that are not a power of two are covered.
 - Section 8 of `spec/SPEC.md` describes the steps above.
+
+### 9. Optional: compare with a second RoxChain node
+
+**Why.** After step 5, a compromised node can no longer pass off a false block. A second node adds an independent source, and shows sooner when the first one is faulty. It need not be public: the relayer could reach one of the validators over the private network.
+
+**Change**
+- Add the optional setting `ROX_CHECK_RPC_URL`. `checkSetup` checks that node's chain id and genesis block too.
+- `Relayer.prepare`: before storing the anchor, read the window's last block from the second node, recompute its hash and compare. That block commits to every earlier one, so one header is enough.
+
+| The second node | Result |
+|---|---|
+| Agrees | Store and submit the anchor |
+| Is down, or does not have the block yet | Submit nothing, try again on the next tick |
+| Disagrees | A mismatch: recheck, then halt, as in step 4 |
+
+With this setting, anchoring needs both nodes to be up. A late anchor can be added later, but a false one cannot be removed.
+
+**Done when**
+- Tests cover each row of the table, and the relayer without the setting.
 
 ## Not planned
 
