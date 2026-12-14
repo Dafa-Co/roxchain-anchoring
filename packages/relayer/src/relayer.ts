@@ -55,7 +55,7 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 export async function checkSetup(
   rox: RoxSource,
   anchors: AnchorSource,
-  expected: { roxChainId: bigint },
+  expected: { roxChainId: bigint; maxWindow: bigint },
 ): Promise<AnchorSnapshot> {
   const snap = await anchors.snapshot("latest");
   if (!snap)
@@ -65,6 +65,12 @@ export async function checkSetup(
   if (snap.roxChainId !== expected.roxChainId) {
     throw new Error(
       `the contract anchors chain ${snap.roxChainId}, ROX_CHAIN_ID is ${expected.roxChainId}`,
+    );
+  }
+  const maxStep = await anchors.maxStep(snap.baseBlock);
+  if (expected.maxWindow > maxStep) {
+    throw new Error(
+      `MAX_WINDOW is ${expected.maxWindow}, the contract accepts at most ${maxStep} blocks per anchor`,
     );
   }
   const chainId = await rox.chainId();

@@ -124,7 +124,8 @@ earlier anchor would change every later `anchorHash`.
 | Item | Rule |
 |---|---|
 | Roles | `admin` (immutable; a second RoxCustody vault wallet) and `submitter` (rotatable by `admin` only) |
-| `anchor(seq, blockNumber, blockHash, windowRoot)` | Only `submitter`; `seq == nextSeq`; `blockNumber > lastBlockNumber` once any anchor exists; `blockHash` and `windowRoot` non-zero |
+| `anchor(seq, blockNumber, blockHash, windowRoot)` | Only `submitter`; `seq == nextSeq`; `blockNumber > lastBlockNumber` once any anchor exists; `blockNumber ≤ lastBlockNumber + MAX_STEP`, counting from block 0 for the first anchor; `blockHash` and `windowRoot` non-zero |
+| `MAX_STEP` | Immutable, set at deployment (10,000). Stops one bad anchor from blocking every later one |
 | Storage per anchor | `anchorHashOf[seq]`, `blockNumberOf[seq]`, `blockHashOf[seq]` |
 | `findAnchor(roxBlock)` | The smallest `seq` with `blockNumberOf[seq] ≥ roxBlock`; reverts if `roxBlock` is after the latest anchor |
 | Immutability | No upgrade, pause, admin transfer, edit or delete |
@@ -188,6 +189,7 @@ needed: a wrong `windowRoot` shows up as a wrong `anchorHash`.
 - Decide inclusion and finality from contract state at `latest` and
   `finalized`, not from what the signer reports.
 - Cap each window at `MAX_WINDOW` blocks so verifier walks stay bounded.
+  `MAX_WINDOW` MUST NOT exceed the contract's `MAX_STEP`.
 
 ## 10. Test vectors
 

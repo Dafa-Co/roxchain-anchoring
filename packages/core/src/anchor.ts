@@ -35,6 +35,7 @@ export function computeAnchorHash(a: AnchorFields): string {
 export const ROXCHAIN_ANCHOR_ABI = [
   'function ROX_CHAIN_ID() view returns (uint256)',
   'function ROX_GENESIS_HASH() view returns (bytes32)',
+  'function MAX_STEP() view returns (uint64)',
   'function admin() view returns (address)',
   'function submitter() view returns (address)',
   'function nextSeq() view returns (uint64)',

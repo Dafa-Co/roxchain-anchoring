@@ -15,6 +15,9 @@ contract RoxChainAnchor {
     uint256 public immutable ROX_CHAIN_ID;
     /// @notice Hash of the anchored network's genesis block (domain separation).
     bytes32 public immutable ROX_GENESIS_HASH;
+    /// @notice Most RoxChain blocks one anchor may advance. Without a limit, a single bad
+    ///         anchor at a huge block number would block every later one.
+    uint64 public immutable MAX_STEP;
     /// @notice The only address allowed to rotate the submitter.
     address public immutable admin;
 
@@ -54,13 +57,15 @@ contract RoxChainAnchor {
     error ZeroValue();
     error WrongSeq(uint64 expected, uint64 got);
     error BlockNotIncreasing(uint64 lastBlockNumber, uint64 got);
+    error StepTooLarge(uint64 maxStep, uint64 got);
     error NotAnchoredYet(uint64 roxBlock);
 
-    constructor(uint256 roxChainId, bytes32 roxGenesisHash, address admin_, address submitter_) {
-        if (roxChainId == 0 || roxGenesisHash == bytes32(0)) revert ZeroValue();
+    constructor(uint256 roxChainId, bytes32 roxGenesisHash, uint64 maxStep, address admin_, address submitter_) {
+        if (roxChainId == 0 || roxGenesisHash == bytes32(0) || maxStep == 0) revert ZeroValue();
         if (admin_ == address(0) || submitter_ == address(0)) revert ZeroAddress();
         ROX_CHAIN_ID = roxChainId;
         ROX_GENESIS_HASH = roxGenesisHash;
+        MAX_STEP = maxStep;
         admin = admin_;
         submitter = submitter_;
         emit SubmitterChanged(address(0), submitter_);
@@ -68,7 +73,8 @@ contract RoxChainAnchor {
 
     /// @notice Append the next anchor.
     /// @param seq Must equal `nextSeq`.
-    /// @param blockNumber Anchored RoxChain block; must be greater than the previous anchor's.
+    /// @param blockNumber Anchored RoxChain block; must be greater than the previous anchor's,
+    ///        by at most MAX_STEP. The first anchor may be at block MAX_STEP at most.
     /// @param blockHash QBFT on-chain hash of that block (SPEC §3).
     /// @param windowRoot Merkle root of the window ending at `blockNumber` (SPEC §4).
     function anchor(uint64 seq, uint64 blockNumber, bytes32 blockHash, bytes32 windowRoot) external {
@@ -77,6 +83,9 @@ contract RoxChainAnchor {
         if (hasAnchor && blockNumber <= lastBlockNumber) {
             revert BlockNotIncreasing(lastBlockNumber, blockNumber);
         }
+        // lastBlockNumber is 0 before the first anchor; the check above rules out underflow.
+        uint64 step = blockNumber - lastBlockNumber;
+        if (step > MAX_STEP) revert StepTooLarge(MAX_STEP, step);
         if (blockHash == bytes32(0) || windowRoot == bytes32(0)) revert ZeroValue();
 
         bytes32 anchorHash = keccak256(

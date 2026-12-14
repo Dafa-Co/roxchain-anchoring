@@ -8,6 +8,7 @@ contract RoxChainAnchorTest is Test {
     RoxChainAnchor internal c;
 
     uint256 internal constant CHAIN_ID = 20260;
+    uint64 internal constant MAX_STEP = 10_000;
     bytes32 internal genesis = keccak256("roxchain-genesis");
     address internal safe = makeAddr("safe");
     address internal custody = makeAddr("custody-vault");
@@ -24,7 +25,7 @@ contract RoxChainAnchorTest is Test {
     event SubmitterChanged(address indexed oldSubmitter, address indexed newSubmitter);
 
     function setUp() public {
-        c = new RoxChainAnchor(CHAIN_ID, genesis, safe, custody);
+        c = new RoxChainAnchor(CHAIN_ID, genesis, MAX_STEP, safe, custody);
     }
 
     function _anchor(uint64 seq, uint64 blockNumber) internal {
@@ -37,6 +38,7 @@ contract RoxChainAnchorTest is Test {
     function testConstructorState() public view {
         assertEq(c.ROX_CHAIN_ID(), CHAIN_ID);
         assertEq(c.ROX_GENESIS_HASH(), genesis);
+        assertEq(c.MAX_STEP(), MAX_STEP);
         assertEq(c.admin(), safe);
         assertEq(c.submitter(), custody);
         assertEq(c.nextSeq(), 0);
@@ -46,13 +48,15 @@ contract RoxChainAnchorTest is Test {
 
     function testConstructorRejectsZeros() public {
         vm.expectRevert(RoxChainAnchor.ZeroValue.selector);
-        new RoxChainAnchor(0, genesis, safe, custody);
+        new RoxChainAnchor(0, genesis, MAX_STEP, safe, custody);
         vm.expectRevert(RoxChainAnchor.ZeroValue.selector);
-        new RoxChainAnchor(CHAIN_ID, bytes32(0), safe, custody);
+        new RoxChainAnchor(CHAIN_ID, bytes32(0), MAX_STEP, safe, custody);
+        vm.expectRevert(RoxChainAnchor.ZeroValue.selector);
+        new RoxChainAnchor(CHAIN_ID, genesis, 0, safe, custody);
         vm.expectRevert(RoxChainAnchor.ZeroAddress.selector);
-        new RoxChainAnchor(CHAIN_ID, genesis, address(0), custody);
+        new RoxChainAnchor(CHAIN_ID, genesis, MAX_STEP, address(0), custody);
         vm.expectRevert(RoxChainAnchor.ZeroAddress.selector);
-        new RoxChainAnchor(CHAIN_ID, genesis, safe, address(0));
+        new RoxChainAnchor(CHAIN_ID, genesis, MAX_STEP, safe, address(0));
     }
 
     // ------------------------------------------------------------------ anchoring
@@ -123,6 +127,27 @@ contract RoxChainAnchorTest is Test {
         vm.expectRevert(abi.encodeWithSelector(RoxChainAnchor.BlockNotIncreasing.selector, 10, 9));
         c.anchor(1, 9, keccak256("b"), keccak256("w"));
         vm.stopPrank();
+    }
+
+    function _expectStepTooLarge(uint64 seq, uint64 blockNumber, uint64 step) internal {
+        vm.prank(custody);
+        vm.expectRevert(abi.encodeWithSelector(RoxChainAnchor.StepTooLarge.selector, MAX_STEP, step));
+        c.anchor(seq, blockNumber, keccak256("b"), keccak256("w"));
+    }
+
+    function testFirstAnchorStepIsLimited() public {
+        _expectStepTooLarge(0, MAX_STEP + 1, MAX_STEP + 1);
+        _expectStepTooLarge(0, type(uint64).max, type(uint64).max);
+        _anchor(0, MAX_STEP);
+        assertEq(c.lastBlockNumber(), MAX_STEP);
+    }
+
+    function testLaterAnchorStepIsLimited() public {
+        _anchor(0, 100);
+        _expectStepTooLarge(1, 100 + MAX_STEP + 1, MAX_STEP + 1);
+        _expectStepTooLarge(1, type(uint64).max, type(uint64).max - 100);
+        _anchor(1, 100 + MAX_STEP);
+        assertEq(c.lastBlockNumber(), 100 + MAX_STEP);
     }
 
     function testRejectsZeroHashes() public {
@@ -210,7 +235,7 @@ contract RoxChainAnchorTest is Test {
 
     /// Same inputs and expected values as packages/core/test/merkle-anchor.test.ts.
     function testAnchorHashMatchesSpecVector() public {
-        RoxChainAnchor v = new RoxChainAnchor(20260, keccak256("roxchain-genesis"), safe, custody);
+        RoxChainAnchor v = new RoxChainAnchor(20260, keccak256("roxchain-genesis"), MAX_STEP, safe, custody);
         vm.startPrank(custody);
         v.anchor(0, 1234, keccak256("block-1234"), keccak256("window-0"));
         assertEq(v.anchorHashOf(0), 0x32979ecca0e77ed7a04d3deb103ac39abc738dce375dac216dbc177d57d04de6);

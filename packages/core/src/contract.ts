@@ -29,6 +29,8 @@ export interface AnchorSource {
   /** Anchors [from, to] inclusive, ascending. */
   anchors(from: bigint, to: bigint, baseBlock: bigint): Promise<AnchorRecord[]>;
   findAnchor(roxBlock: bigint, baseBlock: bigint): Promise<bigint>;
+  /** Most blocks one anchor may advance. Only the relayer needs it. */
+  maxStep(baseBlock: bigint): Promise<bigint>;
 }
 
 /**
@@ -104,6 +106,11 @@ export class AnchorReader implements AnchorSource {
   async findAnchor(roxBlock: bigint, baseBlock: bigint): Promise<bigint> {
     const [seq] = await this.read([['findAnchor', roxBlock]], baseBlock);
     return seq as bigint;
+  }
+
+  async maxStep(baseBlock: bigint): Promise<bigint> {
+    const [step] = await this.read([['MAX_STEP']], baseBlock);
+    return step as bigint;
   }
 
   private async read(calls: readonly [string, ...unknown[]][], baseBlock: bigint): Promise<unknown[]> {

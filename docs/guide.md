@@ -61,7 +61,7 @@ In the database, an anchor goes through `PREPARED`, `SUBMITTED`, `INCLUDED` and 
 | Submitter | A RoxCustody vault wallet | Only add the next anchor |
 | Admin | A second RoxCustody vault, with no API key | Only replace the submitter |
 
-If the submitter key were stolen, the thief could add false new anchors but could not touch old ones. The watcher would detect them, and the admin would replace the submitter.
+If the submitter key were stolen, the thief could add false new anchors but could not touch old ones. The watcher would detect them, and the admin would replace the submitter. A false anchor cannot be removed, so anchoring then continues on a new contract: see [Replace the contract](#replace-the-contract).
 
 ### When something goes wrong
 
@@ -381,7 +381,7 @@ Do all of this on **Base Sepolia** first (`BASE_CHAIN_ID=84532`), then on **Base
    cd ..
    ```
 
-   Check the four values on [Basescan](https://basescan.org). The admin, chain id and genesis hash can never be changed; a mistake means deploying again.
+   Check the values on [Basescan](https://basescan.org). The admin, chain id, genesis hash and the limit of 10,000 blocks per anchor can never be changed; a mistake means deploying again.
 
 3. **Send ETH on Base to the anchoring vault's wallet.** It pays the fee for each anchor.
 
@@ -395,7 +395,7 @@ Do all of this on **Base Sepolia** first (`BASE_CHAIN_ID=84532`), then on **Base
    | `POSTGRES_PASSWORD` | For the database that Docker Compose starts. Letters and digits only |
    | `CUSTODY_API_URL`, `CUSTODY_API_KEY`, `CUSTODY_WALLET_ID` | RoxCustody address ending in `/api/integration`, the anchoring vault's API key, its wallet id |
    | `ANCHOR_INTERVAL_MIN` | Minutes between anchors (default 10) |
-   | `MAX_WINDOW` | Most blocks per anchor (default 10,000). Larger makes checks of old blocks slower |
+   | `MAX_WINDOW` | Most blocks per anchor (default 10,000, which is also the most the contract accepts). Larger makes checks of old blocks slower |
    | `ALERT_WEBHOOK_URL` | Where alerts are sent. Set it in production |
 
 5. **Test without sending anything:**
@@ -439,6 +439,19 @@ The relayer serves two pages on port 9464:
 | `has not landed ... after submission` | Check the transaction in RoxCustody, and the wallet's ETH balance |
 | `no anchor was finalized for ...` | Check the relayer log, RoxCustody and the Base RPC |
 | `RoxCustody rejected the API key` | The key was probably deleted because two programs used it. Generate a new one and find the second program |
+
+### Replace the contract
+
+Needed if a false anchor was added, for example with a stolen submitter key. It cannot be removed, the relayer halts, and a check of the whole chain fails from that point.
+
+1. **Stop the relayer**, and use the admin vault to replace the submitter with a wallet you control: `setSubmitter(<address>)`. Nothing more can then be added by the thief.
+2. **Find the last good anchor:** run `node dist/rox-verify.mjs chain`. It names the first bad anchor and the last block that checked out.
+3. **Deploy a new contract** as in step 2 of this section, with a new anchoring vault.
+4. **Set the new values in `.env`:** `ANCHOR_CONTRACT`, `CUSTODY_API_KEY` and `CUSTODY_WALLET_ID`. Keep the database, which stores each contract's anchors separately. Start the relayer; it anchors again from block 0.
+5. **Update the watcher, API and web page** with the new address.
+6. **Publish the new address**, and say up to which block the old contract is valid. Up to there, it still proves when the blocks were first anchored.
+
+The integration test carries out steps 1 to 4 on a local network.
 
 ## 8. Running the tests
 

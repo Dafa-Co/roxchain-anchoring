@@ -8,12 +8,13 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { RequestListener, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Contract, JsonRpcProvider, NonceManager, Wallet } from 'ethers';
-import { Alerter, AnchorReader, JsonRpc, ROXCHAIN_ANCHOR_ABI } from '../packages/core/src/index.ts';
+import { Contract, ContractFactory, JsonRpcProvider, NonceManager, Wallet } from 'ethers';
+import { Alerter, AnchorReader, JsonRpc, ROXCHAIN_ANCHOR_ABI, encodeAnchorCall } from '../packages/core/src/index.ts';
 import { Relayer, checkSetup } from '../packages/relayer/src/relayer.ts';
 import type { AnchorSigner, SubmissionStatus } from '../packages/relayer/src/signer.ts';
 import { PgStore } from '../packages/relayer/src/store.ts';
@@ -123,7 +124,7 @@ const finalizedUpTo = (seq: bigint) => async () => (await store.get(seq))?.statu
 const signer = new AnvilKeySigner(env('TEST_SUBMITTER_KEY'));
 
 test('the relayer anchors and finalizes several windows', async () => {
-  await checkSetup(rox, anchors, { roxChainId: 1337n });
+  await checkSetup(rox, anchors, { roxChainId: 1337n, maxWindow: 1000n });
   await runUntil(makeRelayer(signer), finalizedUpTo(2n));
   assert.ok((await anchors.snapshot('finalized'))!.nextSeq >= 3n);
 });
@@ -218,4 +219,62 @@ test('relayer dry run prints the next anchor and refuses to submit', async () =>
   assert.match(dry.text, /callData +0x/);
   assert.match((await run([])).text, /anchoring is off/);
   assert.match((await run([], { ANCHORING_ENABLED: 'true' })).text, /CUSTODY_API_URL, CUSTODY_API_KEY and CUSTODY_WALLET_ID are required/);
+});
+
+// Last: it spoils the contract the other tests use. Follows "Replace the contract" in docs/guide.md.
+test('after a false anchor: the relayer halts, and a replacement contract takes over', async () => {
+  const thief = new AnvilKeySigner(env('TEST_FALLBACK_KEY')); // the submitter since the rotation test
+  await runUntil(makeRelayer(thief), async () => (await store.open()).length === 0);
+  const good = (await anchors.snapshot('latest'))!;
+  const blockNumber = good.lastBlockNumber + 1n;
+  const callData = encodeAnchorCall({
+    seq: good.nextSeq, blockNumber, blockHash: '0x' + '66'.repeat(32), windowRoot: '0x' + '77'.repeat(32),
+  });
+  await provider.waitForTransaction((await thief.submit({ to: contract, callData, idempotencyKey: 'thief' })).submissionId);
+
+  const honest = makeRelayer(thief);
+  for (let i = 0; i < 60 && !honest.state.halted; i++) {
+    await honest.tick();
+    await sleep(500);
+  }
+  assert.match(honest.state.halted!, /does not link/);
+
+  // 1. Cut the thief off.
+  const admin = new Wallet(env('TEST_ADMIN_KEY'), provider);
+  const old = new Contract(contract, ROXCHAIN_ANCHOR_ABI, admin);
+  await (await old.getFunction('setSubmitter')(admin.address)).wait();
+  // 2. Find the last good anchor.
+  for (let i = 0; i < 60 && (await anchors.snapshot('finalized'))!.nextSeq <= good.nextSeq; i++) await sleep(500);
+  const audit = await cli(['chain']);
+  assert.equal(audit.code, 1, audit.out + audit.err);
+  assert.match(audit.out, new RegExp(`anchor ${good.nextSeq}, block ${blockNumber}[^]*to block ${good.lastBlockNumber} checked out`));
+  assert.equal((await cli(['range', '0', String(good.lastBlockNumber)])).code, 0, 'the old contract still proves its good part');
+  // 3. Deploy a new contract with a new submitter.
+  const signer = new AnvilKeySigner(env('TEST_SUBMITTER_KEY'));
+  const artifact = JSON.parse(readFileSync('contracts/out/RoxChainAnchor.sol/RoxChainAnchor.json', 'utf8'));
+  const deployed = await new ContractFactory(artifact.abi, artifact.bytecode.object, admin).deploy(
+    good.roxChainId, good.roxGenesisHash, 10_000n, admin.address, await signer.address(),
+  );
+  await deployed.waitForDeployment();
+  const replacement = await deployed.getAddress();
+  // 4. Anchor again from block 0, with the same database.
+  const newStore = await PgStore.open(env('TEST_DATABASE_URL'), `84532:${replacement.toLowerCase()}`, (e) => {
+    throw e;
+  });
+  try {
+    const relayer = new Relayer({
+      rox, anchors: new AnchorReader(new JsonRpc(env('BASE_RPC_URL')), replacement), store: newStore, signer,
+      alerter: new Alerter('integration'),
+      settings: {
+        baseChainId: 84532n, contract: replacement, intervalMs: 3000, safetyMargin: 2n, maxWindow: 1000n,
+        stuckAfterMs: 60_000, lagAfterMs: 120_000,
+      },
+    });
+    await runUntil(relayer, async () => (await newStore.get(0n))?.status === 'FINALIZED');
+  } finally {
+    await newStore.close();
+  }
+  const again = await cli(['range', '0', String(blockNumber)], { ANCHOR_CONTRACT: replacement });
+  assert.equal(again.code, 0, again.out + again.err);
+  assert.equal((await cli(['chain'], { ANCHOR_CONTRACT: replacement })).code, 0);
 });

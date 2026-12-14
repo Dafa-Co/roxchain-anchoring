@@ -355,12 +355,13 @@ test('planWindow', () => {
   assert.deepEqual(planWindow({ ...p, head: 8n, lastAnchored: 5n }), { from: 6n, tip: 6n, behind: false });
 });
 
-test('checkSetup refuses a wrong network or genesis', async () => {
+test('checkSetup refuses a wrong network, genesis or window size', async () => {
   const { rox, anchors } = await setup(new MemoryStore());
-  await checkSetup(rox, anchors, { roxChainId: 1337n });
-  await assert.rejects(checkSetup(rox, anchors, { roxChainId: 20260n }), /ROX_CHAIN_ID/);
+  await checkSetup(rox, anchors, { roxChainId: 1337n, maxWindow: 10_000n });
+  await assert.rejects(checkSetup(rox, anchors, { roxChainId: 20260n, maxWindow: 10_000n }), /ROX_CHAIN_ID/);
+  await assert.rejects(checkSetup(rox, anchors, { roxChainId: 1337n, maxWindow: 10_001n }), /MAX_WINDOW is 10001/);
   rox.tamper(0, 'chain');
-  await assert.rejects(checkSetup(rox, anchors, { roxChainId: 1337n }), /genesis/);
+  await assert.rejects(checkSetup(rox, anchors, { roxChainId: 1337n, maxWindow: 10_000n }), /genesis/);
 });
 
 test('config: defaults, and every problem reported at once', () => {

@@ -2,7 +2,7 @@
 
 How to deploy `RoxChainAnchor` to the Base Sepolia test network (`https://sepolia.base.org`, chain id `84532`). For mainnet and the rest of the production setup, see section 7 of the [guide](guide.md).
 
-> **This is a test deployment.** The contract does not yet limit how far one anchor can advance (step 3 of the [improvement plan](improvement-plan.md)). Once that is added, deploy again. Do not use the current version on mainnet.
+> **Deploy only a version that has `MAX_STEP`**, the limit of 10,000 blocks per anchor. The relayer refuses to start with an older contract.
 
 ## 1. What you need
 
@@ -24,7 +24,7 @@ A simulation on 14 December 2026 succeeded and estimated about 0.00002 ETH. The 
 
 ## 2. Set the values
 
-**The admin, chain id and genesis hash can never be changed.** A mistake means deploying again. The submitter can be replaced later, but only by the admin.
+**The admin, chain id, genesis hash and the limit of 10,000 blocks per anchor can never be changed.** The limit is set in `script/Deploy.s.sol`. A mistake means deploying again. The submitter can be replaced later, but only by the admin.
 
 From the repository root, with your two addresses filled in:
 
@@ -72,9 +72,10 @@ cast call $ANCHOR_CONTRACT "submitter()(address)" --rpc-url $BASE_RPC_URL
 cast call $ANCHOR_CONTRACT "admin()(address)" --rpc-url $BASE_RPC_URL
 cast call $ANCHOR_CONTRACT "ROX_CHAIN_ID()(uint256)" --rpc-url $BASE_RPC_URL
 cast call $ANCHOR_CONTRACT "ROX_GENESIS_HASH()(bytes32)" --rpc-url $BASE_RPC_URL
+cast call $ANCHOR_CONTRACT "MAX_STEP()(uint64)" --rpc-url $BASE_RPC_URL
 ```
 
-All four must match the values from step 2. You can also open the address on [sepolia.basescan.org](https://sepolia.basescan.org).
+The first four must match the values from step 2, and `MAX_STEP` must be 10000. You can also open the address on [sepolia.basescan.org](https://sepolia.basescan.org).
 
 ## 6. Prepare the relayer
 

@@ -75,6 +75,7 @@ export class FakeAnchors implements AnchorSource {
   finalCount = 0;
   deployed = true;
   submitter = SUBMITTER;
+  step = 10_000n;
   readonly genesis: string;
   readonly chain: bigint;
 
@@ -129,6 +130,9 @@ export class FakeAnchors implements AnchorSource {
   async anchors(from: bigint, to: bigint, baseBlock: bigint) {
     if (to >= baseBlock) throw new Error('anchor does not exist at that block');
     return this.list.slice(Number(from), Number(to) + 1);
+  }
+  async maxStep() {
+    return this.step;
   }
   async findAnchor(roxBlock: bigint, baseBlock: bigint) {
     const found = this.list.slice(0, Number(baseBlock)).find((a) => a.blockNumber >= roxBlock);

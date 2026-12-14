@@ -17,6 +17,9 @@ import {RoxChainAnchor} from "../src/RoxChainAnchor.sol";
 ///
 ///   forge script script/Deploy.s.sol --rpc-url $BASE_RPC_URL --broadcast [--verify]
 contract Deploy is Script {
+    /// Most blocks one anchor may advance. Permanent. The relayer's MAX_WINDOW must not exceed it.
+    uint64 internal constant MAX_STEP = 10_000;
+
     function run() external returns (RoxChainAnchor deployed) {
         uint256 roxChainId = vm.envUint("ROX_CHAIN_ID");
         bytes32 genesisHash = vm.envBytes32("ROX_GENESIS_HASH");
@@ -26,12 +29,13 @@ contract Deploy is Script {
         require(admin != submitter, "admin and submitter must differ");
 
         vm.startBroadcast();
-        deployed = new RoxChainAnchor(roxChainId, genesisHash, admin, submitter);
+        deployed = new RoxChainAnchor(roxChainId, genesisHash, MAX_STEP, admin, submitter);
         vm.stopBroadcast();
 
         console2.log("RoxChainAnchor:", address(deployed));
         console2.log("chainId (Base):", block.chainid);
         console2.log("ROX_CHAIN_ID:", roxChainId);
+        console2.log("MAX_STEP:", MAX_STEP);
         console2.log("admin:", admin);
         console2.log("submitter:", submitter);
     }

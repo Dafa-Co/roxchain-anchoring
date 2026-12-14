@@ -64,7 +64,7 @@ Rough sizes: S is up to half a day, M is 1 to 2 days, L is 3 to 5 days. Make eac
 - Reject an anchor more than `MAX_STEP` blocks after the previous one. For the first anchor, count from block 0.
 
 **Everything that uses the contract**
-- `packages/core`: add `MAX_STEP` to the ABI, `AnchorSnapshot` and `AnchorReader`.
+- `packages/core`: add `MAX_STEP` to the ABI and `AnchorReader`.
 - `checkSetup`: refuse to start if `MAX_WINDOW` is larger than `MAX_STEP`. Otherwise every catch-up anchor would be rejected.
 - Update `Deploy.s.sol`, `tools/integration.sh`, `local/deploy.sh`, the test fakes, section 6 of `spec/SPEC.md` and the deployment steps in `docs/guide.md`.
 

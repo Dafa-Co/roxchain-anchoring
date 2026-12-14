@@ -177,8 +177,11 @@ How the loop stays safe:
   RoxCustody vault wallet (MPC).
 - `admin`: can only replace the submitter. It's a second RoxCustody
   vault with no API key, used by hand only.
-- Old anchors can't be edited or deleted. A compromised submitter could at
-  most append an anchor for blocks that don't exist, which watchers detect;
-  the admin then rotates it out.
+- Old anchors can't be edited or deleted, and one anchor can advance at most
+  10,000 blocks (`MAX_STEP`).
+- A compromised submitter could append false anchors, which watchers detect.
+  Replacing the submitter stops more of them, but a false anchor can't be
+  removed: the way back is a new contract. See
+  [Replace the contract](docs/guide.md#replace-the-contract).
 - Planned: on-chain QBFT seal verification, so anchors don't depend on
   trusting the submitter.
