@@ -375,11 +375,12 @@ Do all of this on **Base Sepolia** first (`BASE_CHAIN_ID=84532`), then on **Base
    export ROX_GENESIS_HASH=0x339caf85ca13b954e6c445b9c8c345bd354b14c10b506b2c46c70e927970b327
    export ANCHOR_ADMIN=<admin vault wallet address>
    export ANCHOR_SUBMITTER=<anchoring vault wallet address>
+   export ANCHOR_MAX_STEP=10000   # optional: most blocks per anchor, 10000 if not set
    forge script script/Deploy.s.sol --rpc-url <Base RPC> --broadcast --interactives 1
    cd ..
    ```
 
-   Check the values on [Basescan](https://basescan.org). The admin, chain id, genesis hash and the limit of 10,000 blocks per anchor can never be changed; a mistake means deploying again.
+   Check the values on [Basescan](https://basescan.org). The admin, chain id, genesis hash and the ceiling of blocks per anchor (`MAX_STEP`) can never be changed; a mistake means deploying again. See [deploy-base-sepolia.md](deploy-base-sepolia.md#2-set-the-values) for choosing the ceiling.
 
 3. **Send ETH on Base to the anchoring vault's wallet.** It pays the fee for each anchor.
 
@@ -394,7 +395,7 @@ Do all of this on **Base Sepolia** first (`BASE_CHAIN_ID=84532`), then on **Base
    | `POSTGRES_PASSWORD` | For the database that Docker Compose starts. Letters and digits only |
    | `CUSTODY_API_URL`, `CUSTODY_API_KEY`, `CUSTODY_WALLET_ID` | RoxCustody address ending in `/api/integration`, the anchoring vault's API key, its wallet id |
    | `ANCHOR_INTERVAL_MIN` | Minutes between anchors (default 10) |
-   | `MAX_WINDOW` | Most blocks per anchor (default 10,000, which is also the most the contract accepts). Larger makes checks of old blocks slower |
+   | `MAX_WINDOW` | Most blocks per anchor (default 10,000). It can be changed at any time, up to the contract's `MAX_STEP`. Larger makes checks of old blocks slower |
    | `ALERT_WEBHOOK_URL` | Where alerts are sent. Set it in production |
 
 5. **Test without sending anything:**

@@ -2,7 +2,7 @@
 
 How to deploy `RoxChainAnchor` to the Base Sepolia test network (`https://sepolia.base.org`, chain id `84532`). For mainnet and the rest of the production setup, see section 7 of the [guide](guide.md).
 
-> **Deploy only a version that has `MAX_STEP`**, the limit of 10,000 blocks per anchor. The relayer refuses to start with an older contract.
+> **Deploy only a version that has `MAX_STEP`**, the most blocks one anchor may cover. The relayer refuses to start with an older contract.
 
 ## 1. What you need
 
@@ -24,7 +24,12 @@ A simulation on 14 December 2026 succeeded and estimated about 0.00002 ETH. The 
 
 ## 2. Set the values
 
-**The admin, chain id, genesis hash and the limit of 10,000 blocks per anchor can never be changed.** The limit is set in `script/Deploy.s.sol`. A mistake means deploying again. The submitter can be replaced later, but only by the admin.
+**The admin, chain id, genesis hash and the ceiling `MAX_STEP` can never be changed.** A mistake means deploying again. The submitter can be replaced later, but only by the admin.
+
+**Choosing the ceiling.** `MAX_STEP` is the most blocks one anchor may cover. The relayer's `MAX_WINDOW` can be changed at any time in `.env`, but never above it. Leave it at the default, 10,000, unless you have a reason:
+- A higher ceiling allows larger `MAX_WINDOW` values later, so fewer anchors when catching up.
+- But checking one block reads up to `MAX_WINDOW` headers, so large windows make checks slower. The API's `API_MAX_HEADERS` (default 20,000) must be at least `MAX_WINDOW`.
+- The script accepts 1 to 100,000.
 
 From the repository root, with your two addresses filled in:
 
@@ -34,6 +39,7 @@ export ROX_CHAIN_ID=20260
 export ROX_GENESIS_HASH=0x339caf85ca13b954e6c445b9c8c345bd354b14c10b506b2c46c70e927970b327
 export ANCHOR_SUBMITTER=<anchoring vault wallet address>
 export ANCHOR_ADMIN=<admin vault wallet address>
+export ANCHOR_MAX_STEP=10000          # optional; 10000 if not set
 ```
 
 To check the genesis hash yourself:
@@ -75,7 +81,7 @@ cast call $ANCHOR_CONTRACT "ROX_GENESIS_HASH()(bytes32)" --rpc-url $BASE_RPC_URL
 cast call $ANCHOR_CONTRACT "MAX_STEP()(uint64)" --rpc-url $BASE_RPC_URL
 ```
 
-The first four must match the values from step 2, and `MAX_STEP` must be 10000. You can also open the address on [sepolia.basescan.org](https://sepolia.basescan.org).
+All five must match the values from step 2. `MAX_STEP` is 10000 unless you set `ANCHOR_MAX_STEP`. You can also open the address on [sepolia.basescan.org](https://sepolia.basescan.org).
 
 ## 6. Prepare the relayer
 
