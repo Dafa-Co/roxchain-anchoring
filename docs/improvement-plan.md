@@ -8,18 +8,18 @@ The architecture stays as it is: the contract is the source of truth, the exact 
 
 ## Overview
 
-| Step | Change | Why | Size | Depends on |
-|---|---|---|---|---|
-| 1 | Repeat the halt alert | The most important alert can be lost | S | |
-| 2 | Run the Postgres tests in CI | The real store is never tested there | S | |
-| 3 | Limit how far one anchor can advance, and rehearse replacing the contract | One bad submission can block the contract for good | M | |
-| 4 | Recheck before halting | One bad reply stops the relayer until a person restarts it | S | 1 |
-| 5 | Verify the validators' signatures | The relayer trusts a single RoxChain node | L | 4 |
-| | **Base Sepolia** | | | 1 to 5 |
-| 6 | Fetch headers in parallel | Catch-up takes about 90 minutes | S | |
-| 7 | Save the watcher's progress | Every restart begins again at genesis | M | |
-| 8 | Check one block with a Merkle proof | One check can read 10,000 headers | L | |
-| 9 | Optional: compare with a second RoxChain node | A second source, once one is available | M | 4 |
+| Step | Change | Why | Size | Depends on | Status |
+|---|---|---|---|---|---|
+| 1 | Repeat the halt alert | The most important alert can be lost | S | | Done |
+| 2 | Run the Postgres tests in CI | The real store is never tested there | S | | Done |
+| 3 | Limit how far one anchor can advance, and rehearse replacing the contract | One bad submission can block the contract for good | M | | Done |
+| 4 | Recheck before halting | One bad reply stops the relayer until a person restarts it | S | 1 | Done |
+| 5 | Verify the validators' signatures | The relayer trusts a single RoxChain node | L | 4 | Done |
+| | **Base Sepolia** | | | 1 to 5 | |
+| 6 | Fetch headers in parallel | Catch-up takes about 90 minutes | S | | |
+| 7 | Save the watcher's progress | Every restart begins again at genesis | M | | In progress |
+| 8 | Check one block with a Merkle proof, through the API | One check can read 10,000 headers | L | | |
+| 9 | Optional: compare with a second RoxChain node | A second source, once one is available | M | 4 | |
 
 Rough sizes: S is up to half a day, M is 1 to 2 days, L is 3 to 5 days. Make each step its own pull request.
 
@@ -166,7 +166,9 @@ It also protects the relayer, not the contract: a stolen submitter key can still
 - A restart continues from the saved anchor.
 - Tests cover a damaged file, a file for another contract, and an old block that changed after the saved position.
 
-### 8. Check one block with a Merkle proof
+### 8. Check one block with a Merkle proof, through the API
+
+The web page this step first targeted was removed (see `docs/simplification-plan.md`). The proof endpoint is for integrators who cannot reach a RoxChain node or do not want to trust the API.
 
 **Problem.** Checking one block reads every header up to its anchor, up to 10,000 of them. The guide warns that this can take over a minute. Each anchor already commits to a Merkle root of its window, and `windowProof` and `verifyWindowProof` exist, but only the tests use them.
 

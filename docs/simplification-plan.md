@@ -1,9 +1,9 @@
 # Simplification plan
 
 **Goal:** fewer parts to run.
-- Remove the relayer's Postgres database.
 - Remove the web page; the HTTP API is how other systems integrate.
 - Control the anchoring rhythm from settings, without changing the contract.
+- Removing the relayer's Postgres database was considered and set aside: see step 4.
 
 **The contract stays as it is.** It can be deployed to Base Sepolia now: nothing in this plan changes it.
 
@@ -57,10 +57,10 @@ The first version of this plan removed it, because it assumed small, fixed windo
 | 1 | Remove the web page | S | No | Done |
 | 2 | Choose the contract's ceiling at deployment | S | Yes | Done |
 | 3 | Make the API the integration point | M | No | Done |
-| 4 | Relayer without Postgres | L | No | Waiting for RoxCustody |
-| 5 | Remove Postgres from setup, CI and documentation | S | No | After step 4 |
+| 4 | Relayer without Postgres | L | No | Not now: Postgres stays |
+| 5 | Remove Postgres from setup, CI and documentation | S | No | Dropped with step 4 |
 | 6 | Rehearse the slower block rhythm | S | No | Done |
-| 7 | Update the improvement plan | S | No |  |
+| 7 | Update the improvement plan | S | No | Done |
 
 Sizes: S is up to half a day, M is 1 to 2 days, L is 3 to 5 days. Each step is its own commit, with all tests passing.
 
@@ -102,55 +102,28 @@ Sizes: S is up to half a day, M is 1 to 2 days, L is 3 to 5 days. Each step is i
 - The tests check each endpoint's answer against `openapi.json`.
 - A request from a browser is refused unless `API_CORS_ORIGIN` allows it.
 
-### 4. Relayer without Postgres
+### 4. Relayer without Postgres: not now
 
-**Why the database exists today:** the call depends on the RoxChain head when it is built. After a crash, the relayer could build a different call for the same anchor number, so it saves the call and its RoxCustody submission id before sending.
+**Decision (15 December 2026): Postgres stays.**
 
-**What replaces it:** RoxCustody's list of transactions. The anchoring vault is used only for anchoring, so every transaction it sends to the contract is ours. Custody's `GET /transactions?search=<contract address>` lists them.
+**What was considered.** Take the record of the anchor in flight from RoxCustody's transaction list instead of our own table.
 
-Each tick:
-1. Read `nextSeq` from the contract.
-2. Read the newest custody transactions sent to the contract.
-3. **One is still in progress** (pending, broadcasting, or a state we don't act on): wait for it. The contract decides when it has landed. Use its creation time for the "has not landed" alert.
-4. **The newest one failed and the contract still expects this anchor:** retry after the delay, timed from when it failed.
-5. **None is in progress:** if the interval has passed, build the next anchor and send it. The idempotency key is `roxchain-anchor:<base chain>:<contract>:<seq>:<last block>:<attempt>`, where `<attempt>` counts the failed custody transactions for this anchor.
+**What RoxCustody's source showed** (`roxcustody-corporate-api`):
+- `GET /transactions` can filter by wallet, receiver, type and status, and sorts by id. It returns the status, `createdAt`, `updatedAt` and the Base transaction hash.
+- It does not return which anchor a transaction was for. The idempotency key is not selected, and `data` is `null` for contract calls. No endpoint finds a transaction by its key.
+- The idempotency key is ours: custody prefixes it with the vault id and keeps it unique. The same key with the same call returns the existing transaction; with a different call, it answers `409`.
 
-| Job | Today | Without the database |
-|---|---|---|
-| Find the anchor in flight after a restart | `submission_id` column | Custody's list |
-| Count attempts | `attempt` column | Failed transactions for this anchor in custody's list |
-| Retry timing | `not_before` column | Time of the failure in custody |
-| When the next anchor is due | `prepared_at` column | Time of the newest custody transaction |
-| Send an HTTP request again safely | Idempotency key | Same |
-| Notice a false anchor on Base | Compare with the saved row | The next window must link to the last anchor's block hash. A false hash stops the relayer, as it already does. The watcher checks every anchor |
-| Only one relayer | Postgres lock | One container. Two relayers would share the API key, which custody deletes |
+A relayer without a database is possible from this: wait while any of our contract calls is unfinished, and change the key after each failure. It was set aside because:
+1. **Losing the database is harmless.** The relayer continues from the contract, and Base rejects a duplicate of the one anchor that may be in flight. Postgres needs no backups, only one container.
+2. **The safety-critical part would depend on an API we do not control.** Its list behaviour was read from source code, not from a documented guarantee. A changed filter or a new status could make the relayer send twice, or wait forever.
+3. **The gain is small:** about 300 lines and one container, for a rewrite of the anchoring loop and of many integration tests.
+4. **The anchors are not predictable,** because the window depends on the head and on `.env` settings. The custody list would become a second database rather than none.
 
-**Remove:** `store.ts`, `reconcile`, `requireSameAnchor`, the "not made from this database" alert, the `pg` dependency and `DATABASE_URL`.
+**If one container less ever matters:** replace Postgres with SQLite behind the existing `AnchorStore` interface. The design, the safety rules and the tests stay the same; a file lock replaces the Postgres lock.
 
-**Confirm with the custody team first:**
-- The transaction list includes the status, the creation and update times, and the idempotency key or the call data. Either tells which anchor a transaction was for.
-- It can be searched by contract address and is sorted newest first.
-- Idempotency keys never expire.
+### 5. Remove Postgres from setup, CI and documentation: dropped
 
-**If custody can't promise these, keep Postgres.** It works and is tested. This step is the only one that depends on custody.
-
-**Done when** tests cover:
-- a crash after sending, before the answer was read;
-- a restart while a transaction is in progress;
-- a restart in the middle of retries;
-- a failure followed by a retry;
-- a false anchor on Base, which must stop the relayer.
-
-### 5. Remove Postgres from setup, CI and documentation
-
-**Change**
-- `docker-compose.yml`: remove the `db` service and its volume.
-- `.env.example` and `.env`: remove `DATABASE_URL` and `POSTGRES_PASSWORD`.
-- `.github/workflows/ci.yml`: remove the Postgres service.
-- `tools/integration.sh` and the `local/` scripts: remove the database container.
-- `README.md`, `docs/guide.md` and `docs/deploy-base-sepolia.md`: update the settings and the one-container rule.
-
-**Done when** `docker compose up -d` starts only the relayer, and a dry run works.
+Not needed while Postgres stays.
 
 ### 6. Rehearse the slower block rhythm
 
@@ -171,15 +144,12 @@ Each tick:
 
 ### 7. Update the improvement plan
 
-In `docs/improvement-plan.md`:
-- Step 2 (Postgres tests in CI): replaced by this plan if step 4 is done.
-- Step 6 (fetching headers in parallel): keep. It shortens the catch-up of 181 anchors.
-- Step 7 (saving the watcher's progress): keep.
-- Step 8 (Merkle proof): keep, as an API endpoint instead of the web page.
-- Step 9 (second node): keep, optional.
+Done. In `docs/improvement-plan.md`:
+- Step 8 (Merkle proof) is now an API endpoint, as the web page is gone.
+- Steps 6 (parallel header fetching), 7 (saving the watcher's progress) and 9 (second node) stay.
 
 ## Order
 
-1. **Now:** step 2, then deploy to Base Sepolia. Measure how long one anchor takes through custody.
-2. **Next:** steps 1, 3 and 6. They don't depend on custody.
-3. **Once custody confirms its list and keys:** steps 4 and 5.
+1. **Done:** steps 1, 2, 3, 6 and 7. Step 4 is set aside and step 5 dropped.
+2. **Next:** deploy to Base Sepolia, and measure how long one anchor takes through custody.
+3. **Then:** steps 6 to 9 of `docs/improvement-plan.md`, starting with saving the watcher's progress.
