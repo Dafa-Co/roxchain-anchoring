@@ -4,8 +4,7 @@
   "type": "module",
   "description": "Anchors RoxChain (Hyperledger Besu, QBFT) block history to Base so anyone can verify it was never rewritten.",
   "workspaces": [
-    "packages/*",
-    "apps/*"
+    "packages/*"
   ],
   "engines": {
     "node": ">=22.18"
@@ -15,7 +14,7 @@
     "test:ts": "node --test \"packages/*/test/**/*.test.ts\"",
     "test:contracts": "cd contracts && forge test -vv",
     "test:integration": "bash tools/integration.sh",
-    "typecheck": "tsc -p tsconfig.json && tsc -p apps/verify-web/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json",
     "build": "node tools/build.ts",
     "vectors": "node tools/collect-vectors.ts",
     "devnet:init": "bash devnet/init.sh",

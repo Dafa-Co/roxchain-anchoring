@@ -180,7 +180,6 @@ It also protects the relayer, not the contract: a stolen submitter key can still
 5. Recompute `anchorHash` with that window root and compare it with the contract.
 
 **Where to use it**
-- Web page: use the proof for one block by default, and offer the full check as an option. A proof needs no RoxChain node, so it also avoids the CORS setup.
 - `rox-verify block`: add an option to use a proof. The full check stays the default.
 
 **Limit to state clearly.** A proof relies on the submitter having anchored a correct window root. The full check does not. The watcher detects a wrong root, so a result must say which method was used.

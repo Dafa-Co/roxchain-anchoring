@@ -132,15 +132,11 @@ VERIFIED: blocks 100 to 6200
 
 Always take the contract address from a source you trust. A fake contract would "verify" a fake chain.
 
-### Web page
-
-`dist/verify-web/` is a static site that checks a block or a range in the browser. Put the two RPC URLs and the contract address in its `config.json` and serve the folder. Both RPCs must allow browser requests.
-
 ## 5. How to use it: the HTTP API
 
 For other apps, such as an explorer or Rox Register, that want a JSON answer. It only reads, so it needs no key or login, and any website can call it.
 
-**Trust:** whoever calls the API trusts the server that runs it. People who want to check for themselves should use the command-line tool or the web page.
+**Trust:** whoever calls the API trusts the server that runs it. People who want to check for themselves should use the command-line tool.
 
 ### Start it
 
@@ -426,9 +422,7 @@ Do all of this on **Base Sepolia** first (`BASE_CHAIN_ID=84532`), then on **Base
 
    Put a reverse proxy with HTTPS and a rate limit in front of the API.
 
-8. **Put the web page online:** run `npm run build`, fill in `dist/verify-web/config.json` and upload that folder to any static hosting. The RoxChain RPC must allow browser requests from that site (CORS).
-
-9. **Publish the contract address** where people will look for it: the website, the documentation and this repository. To publish the downloads too, push a version tag such as `v0.1.0`; GitHub then builds and attaches `rox-verify.mjs`, the API and the web page.
+8. **Publish the contract address** where people will look for it: the website, the documentation and this repository. To publish the downloads too, push a version tag such as `v0.1.0`; GitHub then builds and attaches `rox-verify.mjs` and the API.
 
 ### Watching its health
 
@@ -477,7 +471,7 @@ Needed if a false anchor was added, for example with a stolen submitter key. It 
 2. **Find the last good anchor:** run `node dist/rox-verify.mjs chain`. It names the first bad anchor and the last block that checked out.
 3. **Deploy a new contract** as in step 2 of this section, with a new anchoring vault.
 4. **Set the new values in `.env`:** `ANCHOR_CONTRACT`, `CUSTODY_API_KEY` and `CUSTODY_WALLET_ID`. Keep the database, which stores each contract's anchors separately. Start the relayer; it anchors again from block 0.
-5. **Update the watcher, API and web page** with the new address.
+5. **Update the watcher and the API** with the new address.
 6. **Publish the new address**, and say up to which block the old contract is valid. Up to there, it still proves when the blocks were first anchored.
 
 The integration test carries out steps 1 to 4 on a local network.

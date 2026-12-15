@@ -17,8 +17,7 @@ jobs:
       - run: npm run typecheck && npm run test:ts && npm run build
       - run: |
           cd dist
-          zip -r verify-web.zip verify-web
-          sha256sum rox-verify.mjs verify-api.mjs verify-web.zip > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" rox-verify.mjs verify-api.mjs verify-web.zip SHA256SUMS --generate-notes
+          sha256sum rox-verify.mjs verify-api.mjs > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" rox-verify.mjs verify-api.mjs SHA256SUMS --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

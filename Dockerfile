@@ -8,7 +8,6 @@ COPY package.json package-lock.json ./
 COPY packages/core/package.json packages/core/
 COPY packages/verifier/package.json packages/verifier/
 COPY packages/relayer/package.json packages/relayer/
-COPY apps/verify-web/package.json apps/verify-web/
 RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build

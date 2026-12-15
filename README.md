@@ -5,7 +5,7 @@ anyone can verify that a RoxChain block, a range of blocks, or the whole chain
 has not been altered since it was anchored. You only need a public Base RPC and
 read access to RoxChain block headers. You don't need to trust Rox.
 
-> Status: contract, spec, verifier (CLI, watcher, web page) and relayer are
+> Status: contract, spec, verifier (CLI, watcher, HTTP API) and relayer are
 > built and tested locally. Block hashes are confirmed on real RoxChain
 > (20260) blocks. The relayer has anchored real RoxChain blocks through a local
 > RoxCustody to a local test chain. Nothing is deployed on a public network.
@@ -54,15 +54,9 @@ docker run -d --restart unless-stopped -e ROX_RPC_URL -e BASE_RPC_URL -e ANCHOR_
   -e ALERT_WEBHOOK_URL roxchain-anchor-watcher
 ```
 
-**Web page.** `dist/verify-web/` is a static site that runs the block and range
-checks in the browser. Put the RPC URLs and contract address in its
-`config.json` and serve the folder. Both RPCs must allow the page's origin
-(CORS; on Besu `--rpc-http-cors-origins`). A link can prefill blocks:
-`#from=1000&to=2000`.
-
 **HTTP API.** For apps that want an answer without running the check themselves.
 It is read-only, needs no key and may be called from any website. Whoever calls
-it trusts the server; the CLI and web page check for themselves.
+it trusts the server; the CLI checks for itself.
 
 ```bash
 export ROX_RPC_URL=... BASE_RPC_URL=... ANCHOR_CONTRACT=0x...
@@ -111,7 +105,6 @@ and to all transactions, receipts and state through the header roots. See
 | `packages/core` | Block hash, Merkle window, header walk, contract reader, RPC client |
 | `packages/verifier` | `rox-verify` CLI, watcher, HTTP API and library |
 | `packages/relayer` | Anchoring loop, Postgres store, signer interface |
-| `apps/verify-web` | Static verify page |
 | `contracts/` | `RoxChainAnchor.sol` (Foundry), tests, deploy script |
 | `test-vectors/` | Real Besu QBFT headers with expected hashes |
 | `devnet/` | Local 4-validator QBFT network with RoxChain's forks (Cancun, zero base fee) |
