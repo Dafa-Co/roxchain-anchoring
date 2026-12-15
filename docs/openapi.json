@@ -1,0 +1,198 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "RoxChain anchor verification API",
+    "version": "1.0.0",
+    "description": "Checks that RoxChain blocks have not changed since they were anchored on Base. Read-only, GET only. Whoever calls it trusts the server that runs it; to check without trusting anyone, use the rox-verify command-line tool. A MISMATCH or WRONG_HASH is an answer (HTTP 200). An error means the check did not run and says nothing about the blocks. See docs/guide.md, section 5."
+  },
+  "servers": [{ "url": "http://127.0.0.1:8080", "description": "Local; in production, the HTTPS address of the reverse proxy" }],
+  "paths": {
+    "/v1/blocks/{number}": {
+      "get": {
+        "operationId": "verifyBlock",
+        "summary": "Is this block unchanged?",
+        "parameters": [
+          { "name": "number", "in": "path", "required": true, "description": "Block number", "schema": { "$ref": "#/components/schemas/BlockNumberText" } },
+          { "name": "hash", "in": "query", "required": false, "description": "A hash to compare with this block. Send it when checking a record you hold, such as a transaction receipt: only then does VERIFIED say that your hash is the real one", "schema": { "$ref": "#/components/schemas/Hash" } }
+        ],
+        "responses": {
+          "200": { "$ref": "#/components/responses/Verification" },
+          "400": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "502": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Busy" }
+        }
+      }
+    },
+    "/v1/range": {
+      "get": {
+        "operationId": "verifyRange",
+        "summary": "Is every block in this range unchanged?",
+        "parameters": [
+          { "name": "from", "in": "query", "required": true, "description": "First block", "schema": { "$ref": "#/components/schemas/BlockNumberText" } },
+          { "name": "to", "in": "query", "required": true, "description": "Last block, not lower than from", "schema": { "$ref": "#/components/schemas/BlockNumberText" } },
+          { "name": "hash", "in": "query", "required": false, "description": "A hash to compare with the last block", "schema": { "$ref": "#/components/schemas/Hash" } }
+        ],
+        "responses": {
+          "200": { "$ref": "#/components/responses/Verification" },
+          "400": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "502": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Busy" }
+        }
+      }
+    },
+    "/v1/anchors": {
+      "get": {
+        "operationId": "listAnchors",
+        "summary": "The newest anchors, newest first",
+        "parameters": [
+          { "name": "limit", "in": "query", "required": false, "description": "How many anchors", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }
+        ],
+        "responses": {
+          "200": { "description": "The anchors", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnchorList" } } } },
+          "400": { "$ref": "#/components/responses/Error" },
+          "502": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/status": {
+      "get": {
+        "operationId": "getStatus",
+        "summary": "The contract, the chain, and how far it is anchored",
+        "responses": {
+          "200": { "description": "The status", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Status" } } } },
+          "502": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Is the API running? Does not read RoxChain or Base",
+        "responses": {
+          "200": { "description": "Running", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" } } } }
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "Verification": {
+        "description": "The result of the check. Use the verified field.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Verification" } } }
+      },
+      "Error": {
+        "description": "The check did not run. 400: correct the parameter named in message. 422: ask for fewer blocks. 502: RoxChain or Base could not be read, try again later.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Busy": {
+        "description": "Too many checks are running.",
+        "headers": { "Retry-After": { "description": "Seconds to wait", "schema": { "type": "integer" } } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      }
+    },
+    "schemas": {
+      "BlockNumberText": { "type": "string", "pattern": "^[0-9]{1,15}$" },
+      "BlockNumber": { "type": "integer", "minimum": 0 },
+      "Hash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+      "Address": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The anchor contract used. Compare it with the published address" },
+      "Verification": {
+        "type": "object",
+        "required": ["status", "verified", "from", "to", "blockHash", "anchor", "headersChecked", "contract"],
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["VERIFIED", "PENDING", "NOT_YET_ANCHORED", "MISMATCH", "WRONG_HASH"],
+            "description": "VERIFIED: matches an anchor that is final on Base. PENDING: matches, but the anchor is not final yet. NOT_YET_ANCHORED: newer than the last anchor. MISMATCH: the node's data contradicts the anchors. WRONG_HASH: the chain matches, but the block does not have the hash given"
+          },
+          "verified": { "type": "boolean", "description": "The field to use: true only when status is VERIFIED" },
+          "from": { "$ref": "#/components/schemas/BlockNumber" },
+          "to": { "$ref": "#/components/schemas/BlockNumber" },
+          "blockHash": { "oneOf": [{ "$ref": "#/components/schemas/Hash" }, { "type": "null" }], "description": "The recalculated hash of block to; null if it was not reached" },
+          "anchor": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["seq", "blockNumber", "blockHash"],
+                "additionalProperties": false,
+                "properties": {
+                  "seq": { "type": "integer", "minimum": 0 },
+                  "blockNumber": { "$ref": "#/components/schemas/BlockNumber" },
+                  "blockHash": { "$ref": "#/components/schemas/Hash" }
+                }
+              },
+              { "type": "null" }
+            ],
+            "description": "The anchor on Base the blocks were checked against"
+          },
+          "headersChecked": { "type": "integer", "minimum": 0, "description": "How many blocks were recalculated for this check" },
+          "contract": { "$ref": "#/components/schemas/Address" },
+          "lastAnchoredBlock": { "oneOf": [{ "$ref": "#/components/schemas/BlockNumber" }, { "type": "null" }], "description": "Only with NOT_YET_ANCHORED: the newest anchored block" },
+          "mismatch": {
+            "type": "object",
+            "description": "Only with MISMATCH: the first bad block and why",
+            "required": ["block", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "block": { "$ref": "#/components/schemas/BlockNumber" },
+              "reason": { "type": "string" }
+            }
+          }
+        }
+      },
+      "AnchorList": {
+        "type": "object",
+        "required": ["contract", "anchors"],
+        "additionalProperties": false,
+        "properties": {
+          "contract": { "$ref": "#/components/schemas/Address" },
+          "anchors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["seq", "blockNumber", "blockHash", "anchorHash", "final"],
+              "additionalProperties": false,
+              "properties": {
+                "seq": { "type": "integer", "minimum": 0 },
+                "blockNumber": { "$ref": "#/components/schemas/BlockNumber" },
+                "blockHash": { "$ref": "#/components/schemas/Hash" },
+                "anchorHash": { "$ref": "#/components/schemas/Hash" },
+                "final": { "type": "boolean", "description": "true once Base has finalized the anchor" }
+              }
+            }
+          }
+        }
+      },
+      "Status": {
+        "type": "object",
+        "required": ["contract", "roxChainId", "roxGenesisHash", "anchors", "lastAnchoredBlock", "lastFinalBlock"],
+        "additionalProperties": false,
+        "properties": {
+          "contract": { "$ref": "#/components/schemas/Address" },
+          "roxChainId": { "type": "integer" },
+          "roxGenesisHash": { "$ref": "#/components/schemas/Hash" },
+          "anchors": { "type": "integer", "minimum": 0, "description": "How many anchors exist" },
+          "lastAnchoredBlock": { "oneOf": [{ "$ref": "#/components/schemas/BlockNumber" }, { "type": "null" }] },
+          "lastFinalBlock": { "oneOf": [{ "$ref": "#/components/schemas/BlockNumber" }, { "type": "null" }], "description": "The newest block whose anchor is final on Base" }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": ["ok"],
+        "additionalProperties": false,
+        "properties": { "ok": { "const": true } }
+      },
+      "Error": {
+        "type": "object",
+        "required": ["error", "message"],
+        "additionalProperties": false,
+        "properties": {
+          "error": { "type": "string", "enum": ["BAD_REQUEST", "NOT_FOUND", "METHOD_NOT_ALLOWED", "TOO_MANY_BLOCKS", "COULD_NOT_CHECK", "BUSY"] },
+          "message": { "type": "string", "description": "For people; may change. Use error in code" }
+        }
+      }
+    }
+  }
+}

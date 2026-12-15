@@ -52,15 +52,15 @@ The first version of this plan removed it, because it assumed small, fixed windo
 
 ## Steps
 
-| Step | Change | Size | Before Sepolia? |
-|---|---|---|---|
-| 1 | Remove the web page | S | No |
-| 2 | Choose the contract's ceiling at deployment | S | Yes |
-| 3 | Make the API the integration point | M | No |
-| 4 | Relayer without Postgres | L | No |
-| 5 | Remove Postgres from setup, CI and documentation | S | No |
-| 6 | Rehearse the slower block rhythm | S | No |
-| 7 | Update the improvement plan | S | No |
+| Step | Change | Size | Before Sepolia? | Status |
+|---|---|---|---|---|
+| 1 | Remove the web page | S | No | Done |
+| 2 | Choose the contract's ceiling at deployment | S | Yes | Done |
+| 3 | Make the API the integration point | M | No | Done |
+| 4 | Relayer without Postgres | L | No | Waiting for RoxCustody |
+| 5 | Remove Postgres from setup, CI and documentation | S | No | After step 4 |
+| 6 | Rehearse the slower block rhythm | S | No |  |
+| 7 | Update the improvement plan | S | No |  |
 
 Sizes: S is up to half a day, M is 1 to 2 days, L is 3 to 5 days. Each step is its own commit, with all tests passing.
 
@@ -93,13 +93,13 @@ Sizes: S is up to half a day, M is 1 to 2 days, L is 3 to 5 days. Each step is i
 **What exists:** `/v1/blocks/{number}`, `/v1/range`, `/v1/anchors`, `/v1/status` and `/health`. Each returns JSON with a `verified` field, and verified results are cached.
 
 **Change**
-- Add `docs/openapi.yaml` describing each endpoint, its fields and error answers, so integrators can generate a client.
+- Add `docs/openapi.json` describing each endpoint, its fields and error answers, so integrators can generate a client. JSON rather than YAML, so the tests can read it without a YAML library.
 - Make cross-origin access a setting, `API_CORS_ORIGIN`, off by default. Today the API allows every website, which only the web page needed.
 - Document that the API must run behind a reverse proxy with HTTPS and a rate limit. Add an API key there if only known partners may call it.
 - Later, when an integrator wants to check without trusting the API, add `GET /v1/blocks/{number}/proof`. This is step 8 of the improvement plan, adapted to the API.
 
 **Done when**
-- The tests check each endpoint's answer against `openapi.yaml`.
+- The tests check each endpoint's answer against `openapi.json`.
 - A request from a browser is refused unless `API_CORS_ORIGIN` allows it.
 
 ### 4. Relayer without Postgres

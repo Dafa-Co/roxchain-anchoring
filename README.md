@@ -55,8 +55,10 @@ docker run -d --restart unless-stopped -e ROX_RPC_URL -e BASE_RPC_URL -e ANCHOR_
 ```
 
 **HTTP API.** For apps that want an answer without running the check themselves.
-It is read-only, needs no key and may be called from any website. Whoever calls
-it trusts the server; the CLI checks for itself.
+It is read-only and needs no key. Whoever calls it trusts the server; the CLI
+checks for itself. [`docs/openapi.json`](docs/openapi.json) describes it for
+client generators. Browsers may call it only from the websites in
+`API_CORS_ORIGIN`.
 
 ```bash
 export ROX_RPC_URL=... BASE_RPC_URL=... ANCHOR_CONTRACT=0x...
@@ -79,7 +81,7 @@ docker run -d --restart unless-stopped -p 127.0.0.1:8080:8080 \
 above, always with HTTP 200. Errors have `error` and `message`: 400
 `BAD_REQUEST`, 422 `TOO_MANY_BLOCKS`, 502 `COULD_NOT_CHECK` (says nothing about
 the blocks), 503 `BUSY`. Settings: `API_HOST`, `API_PORT`, `API_MAX_HEADERS`
-(20000) and `API_MAX_CONCURRENT` (4). It has no TLS or per-user rate limit: put
+(20000), `API_MAX_CONCURRENT` (4) and `API_CORS_ORIGIN` (none). It has no TLS or per-user rate limit: put
 it behind a reverse proxy that does both.
 
 ## How it works

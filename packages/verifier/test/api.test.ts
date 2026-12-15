@@ -101,13 +101,35 @@ test('a node failure is an error, never a verdict, and its detail stays private'
   assert.ok(logged[0]!.includes('secret-host'));
 });
 
-test('status, anchors and CORS', async () => {
-  const { get, base } = await setup();
+test('status and anchors', async () => {
+  const { get } = await setup();
   const s = await get('/v1/status');
   assert.deepEqual([s.body.anchors, s.body.lastAnchoredBlock, s.body.lastFinalBlock, s.body.contract], [3, 30, 20, '0xC0']);
-  assert.equal(s.headers.get('access-control-allow-origin'), '*');
   const a = await get('/v1/anchors?limit=2');
   assert.deepEqual(a.body.anchors.map((x: any) => [x.seq, x.final]), [[2, false], [1, true]]);
-  assert.equal((await fetch(`${base}/v1/status`, { method: 'OPTIONS' })).status, 204);
   assert.equal((await get('/health')).body.ok, true);
+});
+
+test('browsers may not call it unless a website is allowed', async () => {
+  const { get, base } = await setup();
+  const origin = { headers: { origin: 'https://site.example' } };
+  const r = await get('/v1/status', origin);
+  assert.equal(r.code, 200, 'servers are not affected');
+  assert.equal(r.headers.get('access-control-allow-origin'), null);
+  assert.equal((await fetch(`${base}/v1/status`, { method: 'OPTIONS', ...origin })).status, 405);
+});
+
+test('allowed websites, and every website with *', async () => {
+  const { get, base } = await setup({ corsOrigins: ['https://explorer.example'] });
+  const allowed = await get('/v1/status', { headers: { origin: 'https://explorer.example' } });
+  assert.equal(allowed.headers.get('access-control-allow-origin'), 'https://explorer.example');
+  assert.equal(allowed.headers.get('vary'), 'origin');
+  const other = await get('/v1/status', { headers: { origin: 'https://other.example' } });
+  assert.deepEqual([other.code, other.headers.get('access-control-allow-origin')], [200, null]);
+  const preflight = await fetch(`${base}/v1/status`, { method: 'OPTIONS', headers: { origin: 'https://explorer.example' } });
+  assert.deepEqual([preflight.status, preflight.headers.get('access-control-allow-methods')], [204, 'GET']);
+  assert.equal((await fetch(`${base}/v1/status`, { method: 'OPTIONS', headers: { origin: 'https://other.example' } })).status, 405);
+
+  const any = await setup({ corsOrigins: ['*'] });
+  assert.equal((await any.get('/v1/status', { headers: { origin: 'https://anyone.example' } })).headers.get('access-control-allow-origin'), '*');
 });

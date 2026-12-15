@@ -12,6 +12,12 @@ export interface ApiOptions {
   maxConcurrent?: number;
   /** How long /v1/status and /v1/anchors answers are reused. */
   cacheMs?: number;
+  /**
+   * Websites allowed to call the API from a browser, e.g. "https://explorer.example".
+   * "*" allows every website. Empty (the default): browsers may not call it at all;
+   * servers are not affected.
+   */
+  corsOrigins?: readonly string[];
   log?: (message: string) => void;
 }
 
@@ -29,15 +35,16 @@ class ApiError extends Error {
 const MAX_CACHED_RESULTS = 1000;
 
 /**
- * Read-only HTTP API over the verifier. Callers trust whoever runs it; people
- * who do not want to should use the CLI or the web page, which check for
- * themselves. A MISMATCH is an answer (HTTP 200); failing to check is an error.
+ * Read-only HTTP API over the verifier, described in docs/openapi.json. Callers
+ * trust whoever runs it; people who do not want to should use the CLI, which
+ * checks for itself. A MISMATCH is an answer (HTTP 200); failing to check is an error.
  */
 export function createApi(ctx: VerifyContext, opts: ApiOptions): Server {
   const maxHeaders = opts.maxHeaders ?? 20_000;
   const maxConcurrent = opts.maxConcurrent ?? 4;
   const cacheMs = opts.cacheMs ?? 5_000;
   const log = opts.log ?? console.error;
+  const corsOrigins = new Set(opts.corsOrigins ?? []);
 
   // Only VERIFIED is kept: it was proven against a final anchor, which cannot change.
   const verified = new Map<string, RangeResult>();
@@ -56,8 +63,11 @@ export function createApi(ctx: VerifyContext, opts: ApiOptions): Server {
   function check(from: bigint, to: bigint): Promise<RangeResult> {
     const key = `${from}-${to}`;
     const known = verified.get(key);
+
     if (known) return Promise.resolve(known);
+
     const same = running.get(key);
+
     if (same) return same;
     if (running.size >= maxConcurrent)
       throw new ApiError(
@@ -65,6 +75,7 @@ export function createApi(ctx: VerifyContext, opts: ApiOptions): Server {
         "BUSY",
         "Too many checks are running. Try again in a few seconds.",
       );
+
     const job = verifyRange(
       {
         ...ctx,
@@ -97,11 +108,16 @@ export function createApi(ctx: VerifyContext, opts: ApiOptions): Server {
 
   async function verify(from: bigint, to: bigint, hash: string | null) {
     if (to < from) throw bad("'to' must not be lower than 'from'");
+
     if (hash !== null && !/^0x[0-9a-fA-F]{64}$/.test(hash))
       throw bad("'hash' must be 0x followed by 64 hex characters");
+
     if (to - from >= BigInt(maxHeaders)) throw tooLarge();
+
     const r = await check(from, to);
+
     const matched = r.status === "VERIFIED" || r.status === "PENDING";
+    
     const wrongHash =
       matched &&
       hash !== null &&
@@ -212,10 +228,25 @@ export function createApi(ctx: VerifyContext, opts: ApiOptions): Server {
     throw new ApiError(404, "NOT_FOUND", "No such endpoint.");
   }
 
+  /** Read-only and without cookies, so allowing a website exposes nothing it could not fetch itself. */
+  function allowBrowser(
+    origin: string | undefined,
+    res: ServerResponse,
+  ): boolean {
+    if (corsOrigins.has("*")) {
+      res.setHeader("access-control-allow-origin", "*");
+      return true;
+    }
+    if (corsOrigins.size === 0) return false;
+    res.setHeader("vary", "origin");
+    if (origin === undefined || !corsOrigins.has(origin)) return false;
+    res.setHeader("access-control-allow-origin", origin);
+    return true;
+  }
+
   return createServer(async (req, res) => {
-    // Public, read-only and without cookies, so any website may call it.
-    res.setHeader("access-control-allow-origin", "*");
-    if (req.method === "OPTIONS") {
+    const browserAllowed = allowBrowser(req.headers.origin, res);
+    if (req.method === "OPTIONS" && browserAllowed) {
       res.setHeader("access-control-allow-methods", "GET");
       res.setHeader("access-control-allow-headers", "content-type");
       res.statusCode = 204;

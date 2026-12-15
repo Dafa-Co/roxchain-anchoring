@@ -14,6 +14,27 @@ const int = (name: string, fallback: number): number => {
   return Number(v);
 };
 
+/** "*", or a comma-separated list of origins such as https://explorer.example. */
+function corsOrigins(): string[] {
+  const list = (process.env.API_CORS_ORIGIN ?? "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+  for (const o of list) {
+    if (o === "*") continue;
+    let origin: string | undefined;
+    try {
+      const url = new URL(o);
+      if (url.protocol === "https:" || url.protocol === "http:") origin = url.origin;
+    } catch {}
+    if (origin !== o)
+      throw new Error(
+        `API_CORS_ORIGIN: "${o}" is not an origin such as https://explorer.example (no path, no trailing slash)`,
+      );
+  }
+  return list;
+}
+
 try {
   const rox = new JsonRpc(env("ROX_RPC_URL"));
   const anchors = new AnchorReader(
@@ -28,6 +49,7 @@ try {
       contract: anchors.address,
       maxHeaders: int("API_MAX_HEADERS", 20_000),
       maxConcurrent: int("API_MAX_CONCURRENT", 4),
+      corsOrigins: corsOrigins(),
     },
   );
   // Fail at start, not on the first request, if a setting points to the wrong network.

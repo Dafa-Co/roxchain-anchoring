@@ -134,7 +134,9 @@ Always take the contract address from a source you trust. A fake contract would 
 
 ## 5. How to use it: the HTTP API
 
-For other apps, such as an explorer or Rox Register, that want a JSON answer. It only reads, so it needs no key or login, and any website can call it.
+For other systems, such as an explorer or Rox Register, that want a JSON answer. It only reads, so it needs no key or login of its own.
+
+**[`docs/openapi.json`](openapi.json)** describes every endpoint, field and error in OpenAPI 3.1. Use it to generate a client, or import it into Postman or Swagger UI. The tests check every answer against it, so it stays accurate.
 
 **Trust:** whoever calls the API trusts the server that runs it. People who want to check for themselves should use the command-line tool.
 
@@ -153,7 +155,9 @@ cp .env.example .env                         # fill in ROX_RPC_URL, BASE_RPC_URL
 docker compose up -d api                     # http://127.0.0.1:8080
 ```
 
-Put it behind a reverse proxy, such as nginx, that adds HTTPS and a rate limit. The API has neither.
+Put it behind a reverse proxy, such as nginx, that adds HTTPS and a rate limit. The API has neither. If only known partners may call it, check an API key or their IP addresses in the proxy too.
+
+**Browsers.** Other servers can always call the API. A web page in a browser can call it only from a website listed in `API_CORS_ORIGIN`. By default none is listed.
 
 ### Endpoints
 
@@ -173,6 +177,8 @@ All requests are `GET`.
 |---|---|---|
 | `number` | Yes | Block number, for example `5000` |
 | `hash` | No | A hash to compare with this block, `0x` and 64 hex characters |
+
+**Send `hash` when you are checking a record you hold**, such as a transaction receipt or a certificate that names a block and its hash. Without it, `VERIFIED` only says that the chain, as the API's RoxChain node serves it, matches the anchors. With it, `VERIFIED` also says that your hash is the real one, and `WRONG_HASH` says it is not.
 
 ```bash
 curl "http://127.0.0.1:8080/v1/blocks/5000?hash=0xc2ab538aa2965c35eeaf98cf6668051f1ee772b1d96a94477500d493e1eff17d"
@@ -328,6 +334,7 @@ Allow a long timeout. A first check can take from about 2 seconds to over a minu
 | `API_PORT` | `8080` | Port |
 | `API_MAX_HEADERS` | `20000` | Most blocks one request may check |
 | `API_MAX_CONCURRENT` | `4` | Checks running at the same time |
+| `API_CORS_ORIGIN` | none | Websites allowed to call it from a browser: `*` for any, or a comma-separated list such as `https://explorer.example,https://app.example` |
 
 `API_MAX_HEADERS` must be at least as large as the relayer's `MAX_WINDOW`. Otherwise blocks far from their anchor always answer `TOO_MANY_BLOCKS`. The defaults fit together.
 
