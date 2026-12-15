@@ -14,6 +14,7 @@
     "test:ts": "node --test \"packages/*/test/**/*.test.ts\"",
     "test:contracts": "cd contracts && forge test -vv",
     "test:integration": "bash tools/integration.sh",
+    "test:idle": "bash tools/idle-rehearsal.sh",
     "typecheck": "tsc -p tsconfig.json",
     "build": "node tools/build.ts",
     "vectors": "node tools/collect-vectors.ts",

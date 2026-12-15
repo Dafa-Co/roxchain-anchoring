@@ -109,10 +109,11 @@ and to all transactions, receipts and state through the header roots. See
 | `packages/relayer` | Anchoring loop, Postgres store, signer interface |
 | `contracts/` | `RoxChainAnchor.sol` (Foundry), tests, deploy script |
 | `test-vectors/` | Real Besu QBFT headers with expected hashes |
-| `devnet/` | Local 4-validator QBFT network with RoxChain's forks (Cancun, zero base fee) |
+| `devnet/` | Local 4-validator QBFT network with RoxChain's forks (Cancun, zero base fee); `qbftConfigFile.idle.json` imitates RoxChain's slower idle blocks |
 | `tools/collect-vectors.ts` | Recompute hashes from any RoxChain RPC and write vectors |
 | `tools/list-validators.ts` | Print who signs RoxChain blocks and where that changed |
 | `tools/integration.sh` | Full local test of everything except RoxCustody |
+| `tools/idle-rehearsal.sh` | The relayer and watcher on a chain with slow idle blocks |
 | `local/` | Scripts to run everything on one machine with RoxCustody |
 | `docker-compose.yml` | Production stack: relayer, database, watcher, API |
 | `docs/guide.md` | Full guide: how it works, API reference, going to production |
@@ -134,6 +135,7 @@ npm test                 # unit tests + contract tests
 npm run typecheck
 
 BESU=/path/to/besu npm run test:integration   # devnet + anvil + Postgres, end to end
+BESU=/path/to/besu npm run test:idle          # slow idle blocks, about 4 minutes
 ```
 
 ### Check hashes against a real RoxChain node

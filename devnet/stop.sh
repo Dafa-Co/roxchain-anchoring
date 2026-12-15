@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-DATA="$(cd "$(dirname "$0")" && pwd)/.data"
+DATA="${DEVNET_DATA:-$(cd "$(dirname "$0")" && pwd)/.data}"
 for i in 1 2 3 4; do
   pidfile="$DATA/node$i/pid"
   if [[ -f "$pidfile" ]]; then

@@ -432,6 +432,21 @@ Do all of this on **Base Sepolia** first (`BASE_CHAIN_ID=84532`), then on **Base
 
 8. **Publish the contract address** where people will look for it: the website, the documentation and this repository. To publish the downloads too, push a version tag such as `v0.1.0`; GitHub then builds and attaches `rox-verify.mjs` and the API.
 
+### Anchoring rhythm and alert timings
+
+From block 3,500,000, RoxChain makes a block every second when there are transactions and every minute when idle. The relayer anchors on a timer, so the rhythm of anchors does not change: every `ANCHOR_INTERVAL_MIN` minutes, with about 600 blocks when busy and about 10 when idle.
+
+| Setting | Default | On an idle chain |
+|---|---|---|
+| `ANCHOR_INTERVAL_MIN` | 10 | Unchanged |
+| `SAFETY_MARGIN` | 2 blocks | 2 blocks is up to 2 minutes. QBFT blocks are final at once and the relayer checks the validators' signatures, so 1 is also safe |
+| `LAG_AFTER_MIN` (relayer) and `--max-lag` (watcher) | 3 × interval + 30, and 60 | Must stay above `ANCHOR_INTERVAL_MIN` + (`SAFETY_MARGIN` + 1) minutes + the time Base takes to finalize. The defaults leave room; check Base's finalization time on Sepolia |
+
+`npm run test:idle` rehearses this on a local network whose idle blocks come every 5 seconds. It checks three things:
+- anchors keep coming on time;
+- neither the relayer nor the watcher raises a false alert;
+- both alert when anchoring really stops.
+
 ### Watching its health
 
 The relayer serves two pages on port 9464:

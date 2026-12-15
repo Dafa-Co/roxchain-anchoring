@@ -9,7 +9,7 @@ contracts/broadcast/
 contracts/lib/
 
 # Local devnet (throwaway keys and chain data)
-devnet/.data/
+devnet/.data*/
 
 # Secrets
 .env

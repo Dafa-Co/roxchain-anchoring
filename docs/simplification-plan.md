@@ -59,7 +59,7 @@ The first version of this plan removed it, because it assumed small, fixed windo
 | 3 | Make the API the integration point | M | No | Done |
 | 4 | Relayer without Postgres | L | No | Waiting for RoxCustody |
 | 5 | Remove Postgres from setup, CI and documentation | S | No | After step 4 |
-| 6 | Rehearse the slower block rhythm | S | No |  |
+| 6 | Rehearse the slower block rhythm | S | No | Done |
 | 7 | Update the improvement plan | S | No |  |
 
 Sizes: S is up to half a day, M is 1 to 2 days, L is 3 to 5 days. Each step is its own commit, with all tests passing.
@@ -162,6 +162,12 @@ Each tick:
 - Document the effect of `SAFETY_MARGIN` on an idle chain.
 
 **Done when** the integration test anchors an idle chain on schedule, without false alerts.
+
+**Result** (`npm run test:idle`, Besu 26.9):
+- With a 10-second interval and 5-second idle blocks, at least 5 anchors landed in 80 seconds, each less than 25 seconds after the previous one and covering at most 5 blocks.
+- No false alerts. When the signer stopped, both the relayer and the watcher alerted.
+- Besu includes a transaction within about a second, whenever it is sent during an idle period.
+- **For the RoxChain operators:** set as a transition at block 20, the 5-second idle time took effect from block 1. Test the transition planned for block 3,500,000 on a test network first. Anchoring is not affected either way.
 
 ### 7. Update the improvement plan
 
