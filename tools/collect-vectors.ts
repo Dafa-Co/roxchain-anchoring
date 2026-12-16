@@ -16,7 +16,6 @@ import {
   extraDataForOnchainHash,
   qbftHeaderRlp,
   walkHeaders,
-  windowRoot,
 } from "../packages/core/src/index.ts";
 
 const { values } = parseArgs({
@@ -66,10 +65,6 @@ try {
 }
 console.log(`chain link check over ${headers.length} headers: ${linkError ? `FAILED: ${linkError}` : "OK"}`);
 
-const root = windowRoot(
-  headers.map((h) => ({ number: BigInt(h.number), hash: h.hash })),
-);
-
 if (values.out) {
   mkdirSync(dirname(values.out), { recursive: true });
   writeFileSync(
@@ -77,14 +72,13 @@ if (values.out) {
     JSON.stringify(
       {
         description:
-          "Besu QBFT headers with locally recomputed on-chain block hashes (SPEC §3) and the window root (SPEC §4) over all of them.",
+          "Besu QBFT headers with locally recomputed on-chain block hashes (SPEC §3).",
         source: {
           chainId: chainId.toString(),
           from: from.toString(),
           to: to.toString(),
           collectedAt: new Date().toISOString(),
         },
-        windowRoot: root,
         blocks,
       },
       null,

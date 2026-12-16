@@ -15,13 +15,7 @@ contract RoxChainAnchorTest is Test {
     address internal fallbackVault = makeAddr("custody-fallback-vault");
     address internal attacker = makeAddr("attacker");
 
-    event Anchored(
-        uint64 indexed seq,
-        uint64 indexed blockNumber,
-        bytes32 blockHash,
-        bytes32 windowRoot,
-        bytes32 anchorHash
-    );
+    event Anchored(uint64 indexed seq, uint64 indexed blockNumber, bytes32 blockHash, bytes32 anchorHash);
     event SubmitterChanged(address indexed oldSubmitter, address indexed newSubmitter);
 
     function setUp() public {
@@ -30,7 +24,7 @@ contract RoxChainAnchorTest is Test {
 
     function _anchor(uint64 seq, uint64 blockNumber) internal {
         vm.prank(custody);
-        c.anchor(seq, blockNumber, keccak256(abi.encode("block", blockNumber)), keccak256(abi.encode("w", seq)));
+        c.anchor(seq, blockNumber, keccak256(abi.encode("block", blockNumber)));
     }
 
     // ------------------------------------------------------------------ constructor
@@ -63,13 +57,12 @@ contract RoxChainAnchorTest is Test {
 
     function testFirstAnchorAndHashChain() public {
         bytes32 bh = keccak256("b100");
-        bytes32 wr = keccak256("w0");
-        bytes32 expected = keccak256(abi.encode(CHAIN_ID, genesis, uint64(0), uint64(100), bh, wr, bytes32(0)));
+        bytes32 expected = keccak256(abi.encode(CHAIN_ID, genesis, uint64(0), uint64(100), bh, bytes32(0)));
 
         vm.expectEmit(true, true, false, true, address(c));
-        emit Anchored(0, 100, bh, wr, expected);
+        emit Anchored(0, 100, bh, expected);
         vm.prank(custody);
-        c.anchor(0, 100, bh, wr);
+        c.anchor(0, 100, bh);
 
         assertTrue(c.hasAnchor());
         assertEq(c.nextSeq(), 1);
@@ -81,12 +74,11 @@ contract RoxChainAnchorTest is Test {
 
         // second anchor links to the first
         bytes32 bh2 = keccak256("b200");
-        bytes32 wr2 = keccak256("w1");
         vm.prank(custody);
-        c.anchor(1, 200, bh2, wr2);
+        c.anchor(1, 200, bh2);
         assertEq(
             c.anchorHashOf(1),
-            keccak256(abi.encode(CHAIN_ID, genesis, uint64(1), uint64(200), bh2, wr2, expected))
+            keccak256(abi.encode(CHAIN_ID, genesis, uint64(1), uint64(200), bh2, expected))
         );
     }
 
@@ -95,44 +87,44 @@ contract RoxChainAnchorTest is Test {
         assertEq(c.lastBlockNumber(), 0);
         vm.prank(custody);
         vm.expectRevert(abi.encodeWithSelector(RoxChainAnchor.BlockNotIncreasing.selector, 0, 0));
-        c.anchor(1, 0, keccak256("x"), keccak256("y"));
+        c.anchor(1, 0, keccak256("x"));
     }
 
     function testOnlySubmitter() public {
         vm.prank(attacker);
         vm.expectRevert(RoxChainAnchor.NotSubmitter.selector);
-        c.anchor(0, 1, keccak256("b"), keccak256("w"));
+        c.anchor(0, 1, keccak256("b"));
 
         vm.prank(safe); // admin cannot anchor either
         vm.expectRevert(RoxChainAnchor.NotSubmitter.selector);
-        c.anchor(0, 1, keccak256("b"), keccak256("w"));
+        c.anchor(0, 1, keccak256("b"));
     }
 
     function testWrongSeq() public {
         vm.prank(custody);
         vm.expectRevert(abi.encodeWithSelector(RoxChainAnchor.WrongSeq.selector, 0, 1));
-        c.anchor(1, 1, keccak256("b"), keccak256("w"));
+        c.anchor(1, 1, keccak256("b"));
 
         _anchor(0, 10);
         vm.prank(custody); // replaying seq 0 is rejected
         vm.expectRevert(abi.encodeWithSelector(RoxChainAnchor.WrongSeq.selector, 1, 0));
-        c.anchor(0, 20, keccak256("b"), keccak256("w"));
+        c.anchor(0, 20, keccak256("b"));
     }
 
     function testBlockMustIncrease() public {
         _anchor(0, 10);
         vm.startPrank(custody);
         vm.expectRevert(abi.encodeWithSelector(RoxChainAnchor.BlockNotIncreasing.selector, 10, 10));
-        c.anchor(1, 10, keccak256("b"), keccak256("w"));
+        c.anchor(1, 10, keccak256("b"));
         vm.expectRevert(abi.encodeWithSelector(RoxChainAnchor.BlockNotIncreasing.selector, 10, 9));
-        c.anchor(1, 9, keccak256("b"), keccak256("w"));
+        c.anchor(1, 9, keccak256("b"));
         vm.stopPrank();
     }
 
     function _expectStepTooLarge(uint64 seq, uint64 blockNumber, uint64 step) internal {
         vm.prank(custody);
         vm.expectRevert(abi.encodeWithSelector(RoxChainAnchor.StepTooLarge.selector, MAX_STEP, step));
-        c.anchor(seq, blockNumber, keccak256("b"), keccak256("w"));
+        c.anchor(seq, blockNumber, keccak256("b"));
     }
 
     function testFirstAnchorStepIsLimited() public {
@@ -150,13 +142,10 @@ contract RoxChainAnchorTest is Test {
         assertEq(c.lastBlockNumber(), 100 + MAX_STEP);
     }
 
-    function testRejectsZeroHashes() public {
-        vm.startPrank(custody);
+    function testRejectsZeroHash() public {
+        vm.prank(custody);
         vm.expectRevert(RoxChainAnchor.ZeroValue.selector);
-        c.anchor(0, 1, bytes32(0), keccak256("w"));
-        vm.expectRevert(RoxChainAnchor.ZeroValue.selector);
-        c.anchor(0, 1, keccak256("b"), bytes32(0));
-        vm.stopPrank();
+        c.anchor(0, 1, bytes32(0));
     }
 
     // ------------------------------------------------------------------ rotation
@@ -173,11 +162,11 @@ contract RoxChainAnchorTest is Test {
         // old submitter is cut off immediately
         vm.prank(custody);
         vm.expectRevert(RoxChainAnchor.NotSubmitter.selector);
-        c.anchor(1, 20, keccak256("b"), keccak256("w"));
+        c.anchor(1, 20, keccak256("b"));
 
         // new submitter continues the same sequence and hash chain
         vm.prank(fallbackVault);
-        c.anchor(1, 20, keccak256("b"), keccak256("w"));
+        c.anchor(1, 20, keccak256("b"));
         assertEq(c.nextSeq(), 2);
     }
 
@@ -233,14 +222,14 @@ contract RoxChainAnchorTest is Test {
 
     // ------------------------------------------------------------------ spec vector
 
-    /// Same inputs and expected values as packages/core/test/merkle-anchor.test.ts.
+    /// Same inputs and expected values as packages/core/test/anchor.test.ts.
     function testAnchorHashMatchesSpecVector() public {
         RoxChainAnchor v = new RoxChainAnchor(20260, keccak256("roxchain-genesis"), MAX_STEP, safe, custody);
         vm.startPrank(custody);
-        v.anchor(0, 1234, keccak256("block-1234"), keccak256("window-0"));
-        assertEq(v.anchorHashOf(0), 0x32979ecca0e77ed7a04d3deb103ac39abc738dce375dac216dbc177d57d04de6);
-        v.anchor(1, 1300, keccak256("block-1300"), keccak256("window-1"));
-        assertEq(v.anchorHashOf(1), 0x7e2b7071b8f35200cc5e86e4df9ef406c7f454368202690fbbb0d39fd8b8b7bf);
+        v.anchor(0, 1234, keccak256("block-1234"));
+        assertEq(v.anchorHashOf(0), 0x28a4240cc1da2d241a89a1ab7d0299bc1752b3f9711f18a68ac021b0ea1ebadb);
+        v.anchor(1, 1300, keccak256("block-1300"));
+        assertEq(v.anchorHashOf(1), 0x3fbff41b0f2f1ad5ebcf3ce98d00812f650e015aed5f23162b9476dea41136e7);
         vm.stopPrank();
     }
 
@@ -250,7 +239,7 @@ contract RoxChainAnchorTest is Test {
         _anchor(0, 100);
         vm.prank(custody);
         uint256 g = gasleft();
-        c.anchor(1, 200, keccak256("b"), keccak256("w"));
+        c.anchor(1, 200, keccak256("b"));
         uint256 used = g - gasleft();
         emit log_named_uint("anchor() execution gas (steady state)", used);
         assertLt(used, 120_000);

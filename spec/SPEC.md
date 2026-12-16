@@ -1,6 +1,9 @@
 # RoxChain Anchor Specification
 
-Version: 0.1 (draft) · Status: normative for v1
+Version: 0.2 (draft) · Status: normative for v1
+
+0.2 removes the window Merkle root: the anchor hash and `anchor()` no longer
+carry `windowRoot`.
 
 This document lets anyone independently implement anchoring and verification.
 The reference implementation is `packages/core` (TypeScript) and
@@ -103,27 +106,7 @@ anyone. The genesis block has no seals.
 
 A committed block also vouches for every earlier block, through `parentHash`.
 
-## 4. Window Merkle root
-
-The window of anchor `seq` is the contiguous block range
-`[start, blockNumber]`, where `start = 0` for `seq = 0` and otherwise
-`start = blockNumberOf(seq − 1) + 1`.
-
-```
-leaf_i = keccak256(abi.encodePacked(uint64 number_i, bytes32 blockHash_i))
-node   = keccak256(left ‖ right)
-```
-
-- Leaves are in ascending block order (a positional tree, NOT sorted pairs).
-- The leaf list is padded on the right with `bytes32(0)` up to the next power
-  of two.
-- A single-block window's root is its leaf.
-
-`windowRoot` is emitted in the `Anchored` event so light clients can prove one
-block with `O(log n)` hashes instead of walking headers. It is not stored in
-contract state.
-
-## 5. Anchor hash chain
+## 4. Anchor hash chain
 
 ```
 anchorHash(seq) = keccak256(abi.encode(
@@ -132,34 +115,33 @@ anchorHash(seq) = keccak256(abi.encode(
     uint64  seq,
     uint64  blockNumber,
     bytes32 blockHash,
-    bytes32 windowRoot,
     bytes32 prevAnchorHash))       // bytes32(0) for seq = 0
 ```
 
 The contract computes and stores it. Changing, reordering or removing any
 earlier anchor would change every later `anchorHash`.
 
-## 6. Contract semantics (`RoxChainAnchor`)
+## 5. Contract semantics (`RoxChainAnchor`)
 
 | Item | Rule |
 |---|---|
 | Roles | `admin` (immutable; a second RoxCustody vault wallet) and `submitter` (rotatable by `admin` only) |
-| `anchor(seq, blockNumber, blockHash, windowRoot)` | Only `submitter`; `seq == nextSeq`; `blockNumber > lastBlockNumber` once any anchor exists; `blockNumber ≤ lastBlockNumber + MAX_STEP`, counting from block 0 for the first anchor; `blockHash` and `windowRoot` non-zero |
+| `anchor(seq, blockNumber, blockHash)` | Only `submitter`; `seq == nextSeq`; `blockNumber > lastBlockNumber` once any anchor exists; `blockNumber ≤ lastBlockNumber + MAX_STEP`, counting from block 0 for the first anchor; `blockHash` non-zero |
 | `MAX_STEP` | Immutable, set at deployment (10,000). Stops one bad anchor from blocking every later one |
 | Storage per anchor | `anchorHashOf[seq]`, `blockNumberOf[seq]`, `blockHashOf[seq]` |
 | `findAnchor(roxBlock)` | The smallest `seq` with `blockNumberOf[seq] ≥ roxBlock`; reverts if `roxBlock` is after the latest anchor |
 | Immutability | No upgrade, pause, admin transfer, edit or delete |
 
-## 7. Finality
+## 6. Finality
 
 An anchor is **final** when it is visible in Base state at the `finalized`
 block tag, meaning its batch has been finalized on Ethereum. A verifier SHOULD
 read anchors with `eth_call` at `blockTag = "finalized"`. Anchors visible only
 at `latest` are reported as pending.
 
-## 8. Verification algorithms
+## 7. Verification algorithms
 
-### 8.1 One block `N`
+### 7.1 One block `N`
 
 1. On Base (at `finalized`): `seq = findAnchor(N)`; read
    `T = blockNumberOf(seq)` and `A = blockHashOf(seq)`.
@@ -182,26 +164,26 @@ These checks cover block headers. To check a transaction or receipt shown by a
 node, also recompute the `transactionsRoot` or `receiptsRoot` of its block. The
 reference verifier does not do that yet.
 
-Optional light check: verify `leaf(N, hash(N))` against the `windowRoot` in
-the `Anchored(seq)` event with a Merkle path (§4).
+The headers `N … T` are themselves the proof. They can come from any source,
+including one that is not trusted, because steps 3 and 4 check them against
+Base. A window holds at most `MAX_WINDOW` blocks (§8), which bounds their number.
 
-### 8.2 Range `[a, b]`
+### 7.2 Range `[a, b]`
 
-Apply 8.1 to `b`, walking from `a`. Every header from `a` to the covering
+Apply 7.1 to `b`, walking from `a`. Every header from `a` to the covering
 anchor is recomputed and linked. Every anchor passed on the way MUST match the
 walked hash at its block number.
 
-### 8.3 Whole chain
+### 7.3 Whole chain
 
 Walk headers from genesis to the latest final anchor. For every `seq`, the
 walked hash at `blockNumberOf(seq)` MUST equal `blockHashOf(seq)`. Recompute
-every `windowRoot` (§4) from the walked blocks, use it to recompute every
-`anchorHash` (§5), and compare with `anchorHashOf(seq)`. No event logs are
-needed: a wrong `windowRoot` shows up as a wrong `anchorHash`.
+every `anchorHash` (§4) and compare with `anchorHashOf(seq)`: this checks the
+order of the anchors and the network they belong to. No event logs are needed.
 
-## 9. Relayer requirements (informative for v1)
+## 8. Relayer requirements (informative for v1)
 
-- Verify every header it anchors per §3 and §8 before submitting.
+- Verify every header it anchors per §3 and §7 before submitting.
 - Anchor only a block that its trusted validators committed (§3.1).
 - Anchor only blocks at least `SAFETY_MARGIN` behind the RoxChain head.
 - Persist the exact calldata of `seq` before the first submission, and only
@@ -212,10 +194,10 @@ needed: a wrong `windowRoot` shows up as a wrong `anchorHash`.
 - Cap each window at `MAX_WINDOW` blocks so verifier walks stay bounded.
   `MAX_WINDOW` MUST NOT exceed the contract's `MAX_STEP`.
 
-## 10. Test vectors
+## 9. Test vectors
 
 `test-vectors/<network>.json` contains real headers with the expected hashes
-from §3 and the window root over them. Generate more with:
+from §3. Generate more with:
 
 ```
 node tools/collect-vectors.ts --rpc <roxchain-rpc> --from <n> --count <k> --out test-vectors/<name>.json

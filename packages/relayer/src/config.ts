@@ -104,7 +104,7 @@ export function loadConfig(
     contract,
     intervalMs: intervalMin * 60_000,
     safetyMargin: BigInt(int("SAFETY_MARGIN", 2, 0)),
-    maxWindow: BigInt(int("MAX_WINDOW", 10_000)),
+    maxWindow: BigInt(int("MAX_WINDOW", 1_000)),
     pollMs: int("POLL_SECONDS", 10) * 1000,
     stuckAfterMs: int("STUCK_AFTER_MIN", 15) * 60_000,
     // Base needs roughly 15 to 20 minutes to finalize, on top of the interval.

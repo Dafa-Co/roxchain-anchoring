@@ -4,7 +4,6 @@ import {
   anchorRecords,
   computeAnchorHash,
   walkHeaders,
-  windowRoot,
 } from "@roxchain-anchor/core";
 import type {
   AnchorRecord,
@@ -204,7 +203,7 @@ export async function verifyRange(
 /**
  * Whole-chain verification (SPEC §8.3), resumable: each `advance()` checks the
  * anchors that became final since the last one. Position only moves past an
- * anchor once its whole window, window root and anchor hash have checked out.
+ * anchor once its whole window and anchor hash have checked out.
  */
 export class ChainAuditor {
   private readonly ctx: VerifyContext;
@@ -303,35 +302,33 @@ export class ChainAuditor {
     result: AuditResult,
   ): Promise<void> {
     const start = this.previous ? this.previous.blockNumber + 1n : 0n;
-    const window: BlockRef[] = [];
+    let tip: BlockRef | undefined;
     const walk = walkHeaders(this.ctx.rox, start, anchor.blockNumber, {
       expectedParentHash: this.previous?.blockHash,
       batchSize: this.ctx.batchSize,
     });
     for await (const block of walk) {
-      window.push(block);
+      tip = block;
       result.headersChecked++;
       this.ctx.onProgress?.(block.number, snap.lastBlockNumber);
     }
-    const tip = window.at(-1);
     if (!tip)
       throw new Error(`anchor ${anchor.seq} does not advance the chain`);
     checkTip(tip, anchor);
 
-    // The window root is not in contract state, but the stored anchorHash commits to it.
+    // The stored anchorHash also commits to the previous anchor: this checks the order.
     const expected = computeAnchorHash({
       roxChainId: snap.roxChainId,
       roxGenesisHash: snap.roxGenesisHash,
       seq: anchor.seq,
       blockNumber: anchor.blockNumber,
       blockHash: anchor.blockHash,
-      windowRoot: windowRoot(window),
       prevAnchorHash: this.previous?.anchorHash ?? GENESIS_PREV_ANCHOR_HASH,
     });
     if (!same(expected, anchor.anchorHash)) {
       throw new ChainMismatchError(
         tip.number,
-        `anchor ${anchor.seq} has anchorHash ${anchor.anchorHash}, recomputed ${expected} (wrong window root or anchor order)`,
+        `anchor ${anchor.seq} has anchorHash ${anchor.anchorHash}, recomputed ${expected} (wrong network or anchor order)`,
       );
     }
   }

@@ -98,19 +98,19 @@ test('whole chain, then only what is new', async () => {
   assert.deepEqual([r.status, r.verifiedTo, r.headersChecked], ['VERIFIED', 30n, 10n]);
 
   rox.tamper(35, 'chain');
-  anchors.append(39n, keccak256('0x02'), keccak256('0x03'));
+  anchors.append(39n, keccak256('0x02'));
   anchors.finalCount = 4;
   r = await auditor.advance();
   assert.deepEqual([r.status, r.nextSeq, r.verifiedTo, r.mismatch!.seq], ['MISMATCH', 3n, 30n, 3n]);
 });
 
-test('whole chain: a wrong window root is found through the anchor hash', async () => {
+test('whole chain: an anchor hash that does not add up is found', async () => {
   const { ctx, anchors, rox } = setup();
-  anchors.append(39n, rox.blocks[39]!.hash, keccak256('0x03'));
+  anchors.append(39n, rox.blocks[39]!.hash).anchorHash = keccak256('0x04');
   anchors.finalCount = 4;
   const r = await new ChainAuditor(ctx).advance();
   assert.equal(r.status, 'MISMATCH');
-  assert.match(r.mismatch!.reason, /window root/);
+  assert.match(r.mismatch!.reason, /recomputed/);
 });
 
 test('whole chain: history rewritten between two checks is found', async () => {

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { SigningKey, ZeroHash, computeAddress, concat, decodeRlp, encodeRlp, id, toBeHex } from 'ethers';
 import type { RlpStructuredData } from 'ethers';
-import { commitSealHash, computeAnchorHash, computeQbftBlockHash, windowRoot } from '../../src/index.ts';
+import { commitSealHash, computeAnchorHash, computeQbftBlockHash } from '../../src/index.ts';
 import type { AnchorRecord, AnchorSnapshot, AnchorSource, RoxSource, RpcBlockHeader } from '../../src/index.ts';
 
 const headers = (JSON.parse(
@@ -110,7 +110,7 @@ export class FakeAnchors implements AnchorSource {
     this.chain = chain;
   }
 
-  append(blockNumber: bigint, blockHash: string, root: string): AnchorRecord {
+  append(blockNumber: bigint, blockHash: string): AnchorRecord {
     const prev = this.list.at(-1);
     const seq = BigInt(this.list.length);
     if (prev && blockNumber <= prev.blockNumber) throw new Error('BlockNotIncreasing');
@@ -120,7 +120,6 @@ export class FakeAnchors implements AnchorSource {
       seq,
       blockNumber,
       blockHash,
-      windowRoot: root,
       prevAnchorHash: prev?.anchorHash ?? ZeroHash,
     });
     const record = { seq, blockNumber, blockHash, anchorHash };
@@ -130,9 +129,7 @@ export class FakeAnchors implements AnchorSource {
 
   /** Anchor the chain honestly up to `tip`. */
   anchorTo(rox: FakeRox, tip: number, final = true): void {
-    const from = this.list.length ? Number(this.list.at(-1)!.blockNumber) + 1 : 0;
-    const window = rox.blocks.slice(from, tip + 1).map((h) => ({ number: BigInt(h.number), hash: h.hash }));
-    this.append(BigInt(tip), rox.blocks[tip]!.hash, windowRoot(window));
+    this.append(BigInt(tip), rox.blocks[tip]!.hash);
     if (final) this.finalCount = this.list.length;
   }
 

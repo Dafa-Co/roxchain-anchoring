@@ -1,12 +1,11 @@
 {
-  "description": "Besu QBFT headers with locally recomputed on-chain block hashes (SPEC §3) and the window root (SPEC §4) over all of them.",
+  "description": "Besu QBFT headers with locally recomputed on-chain block hashes (SPEC §3).",
   "source": {
     "chainId": "1337",
     "from": "0",
     "to": "20",
     "collectedAt": "2026-12-10T12:08:07.294Z"
   },
-  "windowRoot": "0xf1ba4e381ecca567887f51f8dfa4b63969df002f85868e2d8dc3bfa0e15fe147",
   "blocks": [
     {
       "header": {

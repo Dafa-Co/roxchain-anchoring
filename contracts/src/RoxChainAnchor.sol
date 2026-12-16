@@ -40,15 +40,7 @@ contract RoxChainAnchor {
     /// @notice seq => anchored RoxChain block hash
     mapping(uint64 => bytes32) public blockHashOf;
 
-    /// @param windowRoot Merkle root of the blocks (previous anchored block + 1 .. blockNumber),
-    ///        SPEC §4. Emitted only, not stored.
-    event Anchored(
-        uint64 indexed seq,
-        uint64 indexed blockNumber,
-        bytes32 blockHash,
-        bytes32 windowRoot,
-        bytes32 anchorHash
-    );
+    event Anchored(uint64 indexed seq, uint64 indexed blockNumber, bytes32 blockHash, bytes32 anchorHash);
     event SubmitterChanged(address indexed oldSubmitter, address indexed newSubmitter);
 
     error NotSubmitter();
@@ -76,8 +68,7 @@ contract RoxChainAnchor {
     /// @param blockNumber Anchored RoxChain block; must be greater than the previous anchor's,
     ///        by at most MAX_STEP. The first anchor may be at block MAX_STEP at most.
     /// @param blockHash QBFT on-chain hash of that block (SPEC §3).
-    /// @param windowRoot Merkle root of the window ending at `blockNumber` (SPEC §4).
-    function anchor(uint64 seq, uint64 blockNumber, bytes32 blockHash, bytes32 windowRoot) external {
+    function anchor(uint64 seq, uint64 blockNumber, bytes32 blockHash) external {
         if (msg.sender != submitter) revert NotSubmitter();
         if (seq != nextSeq) revert WrongSeq(nextSeq, seq);
         if (hasAnchor && blockNumber <= lastBlockNumber) {
@@ -86,19 +77,10 @@ contract RoxChainAnchor {
         // lastBlockNumber is 0 before the first anchor; the check above rules out underflow.
         uint64 step = blockNumber - lastBlockNumber;
         if (step > MAX_STEP) revert StepTooLarge(MAX_STEP, step);
-        if (blockHash == bytes32(0) || windowRoot == bytes32(0)) revert ZeroValue();
+        if (blockHash == bytes32(0)) revert ZeroValue();
 
-        bytes32 anchorHash = keccak256(
-            abi.encode(
-                ROX_CHAIN_ID,
-                ROX_GENESIS_HASH,
-                seq,
-                blockNumber,
-                blockHash,
-                windowRoot,
-                lastAnchorHash
-            )
-        );
+        bytes32 anchorHash =
+            keccak256(abi.encode(ROX_CHAIN_ID, ROX_GENESIS_HASH, seq, blockNumber, blockHash, lastAnchorHash));
 
         anchorHashOf[seq] = anchorHash;
         blockNumberOf[seq] = blockNumber;
@@ -110,7 +92,7 @@ contract RoxChainAnchor {
             nextSeq = seq + 1;
         }
 
-        emit Anchored(seq, blockNumber, blockHash, windowRoot, anchorHash);
+        emit Anchored(seq, blockNumber, blockHash, anchorHash);
     }
 
     /// @notice Replace the submitter. Admin only.

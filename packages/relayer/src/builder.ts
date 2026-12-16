@@ -4,7 +4,6 @@ import {
   encodeAnchorCall,
   verifyCommitSeals,
   walkHeaders,
-  windowRoot,
 } from '@roxchain-anchor/core';
 import type { AnchorRecord, BlockRef, HeaderSource, ValidatorSet } from '@roxchain-anchor/core';
 
@@ -34,7 +33,6 @@ export interface BuiltAnchor {
   seq: bigint;
   blockNumber: bigint;
   blockHash: string;
-  windowRoot: string;
   callData: string;
 }
 
@@ -77,17 +75,16 @@ export async function buildAnchor(
   tipHash: string | null,
   batchSize?: number,
 ): Promise<BuiltAnchor> {
-  const window: BlockRef[] = [];
+  let last: BlockRef | undefined;
   const walk = walkHeaders(rox, plan.from, plan.tip, { expectedParentHash: previous?.blockHash, batchSize });
-  for await (const block of walk) window.push(block);
-  if (tipHash !== null && window.at(-1)!.hash !== tipHash) {
-    throw new ChainMismatchError(plan.tip, `the node returned two different blocks ${plan.tip}: ${tipHash} and ${window.at(-1)!.hash}`);
+  for await (const block of walk) last = block;
+  if (tipHash !== null && last!.hash !== tipHash) {
+    throw new ChainMismatchError(plan.tip, `the node returned two different blocks ${plan.tip}: ${tipHash} and ${last!.hash}`);
   }
   const anchor = {
     seq: previous ? previous.seq + 1n : 0n,
     blockNumber: plan.tip,
-    blockHash: window.at(-1)!.hash,
-    windowRoot: windowRoot(window),
+    blockHash: last!.hash,
   };
   return { ...anchor, callData: encodeAnchorCall(anchor) };
 }

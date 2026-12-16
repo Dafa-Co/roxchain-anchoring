@@ -13,7 +13,6 @@ export interface AnchorRow {
   seq: bigint;
   blockNumber: bigint;
   blockHash: string;
-  windowRoot: string;
   /** Fixed once stored: every attempt for this seq sends exactly this. */
   callData: string;
   status: AnchorStatus;
@@ -31,7 +30,7 @@ export interface AnchorRow {
 
 export type NewAnchor = Pick<
   AnchorRow,
-  "seq" | "blockNumber" | "blockHash" | "windowRoot" | "callData" | "preparedAt"
+  "seq" | "blockNumber" | "blockHash" | "callData" | "preparedAt"
 >;
 export type AnchorPatch = Partial<
   Pick<
@@ -64,7 +63,6 @@ CREATE TABLE IF NOT EXISTS anchors (
   seq           bigint      NOT NULL,
   block_number  bigint      NOT NULL,
   block_hash    text        NOT NULL,
-  window_root   text        NOT NULL,
   call_data     text        NOT NULL,
   status        text        NOT NULL CHECK (status IN ('PREPARED','SUBMITTED','INCLUDED','FINALIZED')),
   attempt       integer     NOT NULL DEFAULT 0,
@@ -78,6 +76,8 @@ CREATE TABLE IF NOT EXISTS anchors (
   PRIMARY KEY (deployment, seq)
 );
 CREATE INDEX IF NOT EXISTS anchors_open ON anchors (deployment, seq) WHERE status <> 'FINALIZED';
+-- Anchors no longer carry a window root (removed before Base Sepolia).
+ALTER TABLE anchors DROP COLUMN IF EXISTS window_root;
 `;
 
 const COLUMNS: Record<keyof AnchorPatch, string> = {
@@ -146,14 +146,13 @@ export class PgStore implements AnchorStore {
 
   async insert(a: NewAnchor): Promise<void> {
     await this.pool.query(
-      `INSERT INTO anchors (deployment, seq, block_number, block_hash, window_root, call_data, status, prepared_at)
-       VALUES ($1, $2, $3, $4, $5, $6, 'PREPARED', $7)`,
+      `INSERT INTO anchors (deployment, seq, block_number, block_hash, call_data, status, prepared_at)
+       VALUES ($1, $2, $3, $4, $5, 'PREPARED', $6)`,
       [
         this.deployment,
         a.seq.toString(),
         a.blockNumber.toString(),
         a.blockHash,
-        a.windowRoot,
         a.callData,
         a.preparedAt,
       ],
@@ -197,7 +196,6 @@ export class PgStore implements AnchorStore {
       seq: BigInt(r.seq),
       blockNumber: BigInt(r.block_number),
       blockHash: r.block_hash,
-      windowRoot: r.window_root,
       callData: r.call_data,
       status: r.status,
       attempt: r.attempt,

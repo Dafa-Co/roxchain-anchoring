@@ -312,7 +312,7 @@ export class Relayer {
     }
   }
 
-  /** The anchor at row.seq must be exactly ours; its anchorHash also covers the window root. */
+  /** The anchor at row.seq must be exactly ours; its anchorHash also covers the previous anchor. */
   private async requireSameAnchor(
     row: AnchorRow,
     at: AnchorSnapshot,
@@ -326,7 +326,6 @@ export class Relayer {
       seq: row.seq,
       blockNumber: row.blockNumber,
       blockHash: row.blockHash,
-      windowRoot: row.windowRoot,
       prevAnchorHash:
         row.seq === 0n ? GENESIS_PREV_ANCHOR_HASH : records[0]!.anchorHash,
     });

@@ -18,7 +18,7 @@ The architecture stays as it is: the contract is the source of truth, the exact 
 | | **Base Sepolia** | | | 1 to 5 | |
 | 6 | Fetch headers in parallel | Catch-up takes about 90 minutes | S | | |
 | 7 | Save the watcher's progress | Every restart begins again at genesis | M | | In progress |
-| 8 | Check one block with a Merkle proof, through the API | One check can read 10,000 headers | L | | |
+| 8 | Check one block through the API, with its headers as the proof | Checking a block needs a RoxChain node | M | Simplification steps 4 and 8 | |
 | 9 | Optional: compare with a second RoxChain node | A second source, once one is available | M | 4 | |
 
 Rough sizes: S is up to half a day, M is 1 to 2 days, L is 3 to 5 days. Make each step its own pull request.
@@ -27,7 +27,7 @@ Rough sizes: S is up to half a day, M is 1 to 2 days, L is 3 to 5 days. Make eac
 
 | Decision | Needed for | Suggestion |
 |---|---|---|
-| Most blocks one anchor may advance. It cannot be changed after deployment | Step 3 | 10,000, the same as `MAX_WINDOW` |
+| Most blocks one anchor may advance. It cannot be changed after deployment | Step 3 | 10,000. `MAX_WINDOW` (1,000) can be raised up to it later |
 | Who confirms the validator list, and how changes are announced | Step 5 | The RoxChain operators, before each change |
 | Which node can be the second one | Step 9 | A validator reached over the private network. It need not be public |
 
@@ -166,31 +166,32 @@ It also protects the relayer, not the contract: a stolen submitter key can still
 - A restart continues from the saved anchor.
 - Tests cover a damaged file, a file for another contract, and an old block that changed after the saved position.
 
-### 8. Check one block with a Merkle proof, through the API
+### 8. Check one block through the API, with its headers as the proof
 
-The web page this step first targeted was removed (see `docs/simplification-plan.md`). The proof endpoint is for integrators who cannot reach a RoxChain node or do not want to trust the API.
+The web page this step first targeted was removed, and `windowRoot` is being removed (`docs/simplification-plan.md`, steps 1 and 8). The endpoint is for integrators who cannot reach a RoxChain node or do not want to trust the API.
 
-**Problem.** Checking one block reads every header up to its anchor, up to 10,000 of them. The guide warns that this can take over a minute. Each anchor already commits to a Merkle root of its window, and `windowProof` and `verifyWindowProof` exist, but only the tests use them.
+**Problem.** Checking one block reads every header from it up to its anchor. Today that needs a RoxChain node, and up to 10,000 headers.
 
-**API.** Add `GET /v1/blocks/{number}/proof`, which returns the block header, the anchor number, the window root and the proof. For 10,000 blocks, the proof is 14 hashes. The first request for a window still reads all its headers, so keep the hashes of recent final windows in memory.
+**Why headers and not a Merkle proof.** With epoch windows (simplification plan, step 4), an anchor covers at most 300 blocks after block 3,500,000, about 10 when the chain is idle, at most 600 before, and never more than `MAX_WINDOW` (1,000). Sending those headers is a few hundred KB at most. The check is the same one `rox-verify block` already does, so it needs no new trust and nothing extra on-chain.
+
+**API.** Add `GET /v1/blocks/{number}/proof`, which returns the anchor number and the headers from the block up to that anchor's block. Keep recent final windows in memory: each request for a window would otherwise read all its headers again.
 
 **The client trusts none of that answer.** It reads only the contract, from a Base node it chooses:
-1. Read this anchor and the one before it. They give the start and size of the window.
-2. Recompute the block hash from the header, and check the block number.
-3. Calculate the block's position and the proof length from the window. Do not take them from the answer.
-4. Check the proof against the window root.
-5. Recompute `anchorHash` with that window root and compare it with the contract.
+1. Read this anchor and the one before it. The block must be after the previous anchored block, and at or before this one.
+2. Require one header for each block from the asked block to the anchored block, numbered in order.
+3. Recompute each header's hash (SPEC §3) and require each `parentHash` to equal the hash before it.
+4. Require the last hash to equal the anchor's `blockHash` on Base.
 
 **Where to use it**
-- `rox-verify block`: add an option to use a proof. The full check stays the default.
+- `rox-verify block`: add an option to take the headers from the API instead of a RoxChain node. The checks stay the same.
 
-**Limit to state clearly.** A proof relies on the submitter having anchored a correct window root. The full check does not. The watcher detects a wrong root, so a result must say which method was used.
+**No weaker than the full check.** It is the full check with headers from another source, so a result does not need to say which method was used.
 
 **Done when**
-- A block in a 10,000-block window is verified without reading any other header.
-- Tests reject a changed header, window root, proof, position and anchor number.
-- Windows of 1 block, the first window, and sizes that are not a power of two are covered.
-- Section 8 of `spec/SPEC.md` describes the steps above.
+- A block is verified against Base with headers from the API only, without a RoxChain node.
+- Tests reject a changed header, a missing or extra header, a wrong order, a block outside the window and a wrong anchor number.
+- The first window and a window of 1 block are covered.
+- Section 7.1 of `spec/SPEC.md` describes the steps above.
 
 ### 9. Optional: compare with a second RoxChain node
 

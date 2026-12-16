@@ -217,7 +217,7 @@ test('after a false anchor: the relayer halts, and a replacement contract takes 
   const good = (await anchors.snapshot('latest'))!;
   const blockNumber = good.lastBlockNumber + 1n;
   const callData = encodeAnchorCall({
-    seq: good.nextSeq, blockNumber, blockHash: '0x' + '66'.repeat(32), windowRoot: '0x' + '77'.repeat(32),
+    seq: good.nextSeq, blockNumber, blockHash: '0x' + '66'.repeat(32),
   });
   await provider.waitForTransaction((await thief.submit({ to: contract, callData, idempotencyKey: 'thief' })).submissionId);
 

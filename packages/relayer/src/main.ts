@@ -62,7 +62,6 @@ async function dryRun(
     `  signatures   ${tipHash ? "a quorum of the trusted validators signed the last block" : "NOT CHECKED: set ROX_VALIDATORS"}`,
   );
   console.log(`  blockHash    ${built.blockHash}`);
-  console.log(`  windowRoot   ${built.windowRoot}`);
   console.log(`  submitter    ${snap.submitter}`);
   console.log(`  callData     ${built.callData}`);
 }

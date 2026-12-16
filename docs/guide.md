@@ -402,7 +402,7 @@ Do all of this on **Base Sepolia** first (`BASE_CHAIN_ID=84532`), then on **Base
    | `POSTGRES_PASSWORD` | For the database that Docker Compose starts. Letters and digits only |
    | `CUSTODY_API_URL`, `CUSTODY_API_KEY`, `CUSTODY_WALLET_ID` | RoxCustody address ending in `/api/integration`, the anchoring vault's API key, its wallet id |
    | `ANCHOR_INTERVAL_MIN` | Minutes between anchors (default 10) |
-   | `MAX_WINDOW` | Most blocks per anchor (default 10,000). It can be changed at any time, up to the contract's `MAX_STEP`. Larger makes checks of old blocks slower |
+   | `MAX_WINDOW` | Most blocks per anchor (default 1,000). It can be changed at any time, up to the contract's `MAX_STEP`. Larger makes checks of old blocks slower |
    | `ALERT_WEBHOOK_URL` | Where alerts are sent. Set it in production |
 
 5. **Test without sending anything:**

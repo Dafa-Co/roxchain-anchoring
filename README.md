@@ -87,9 +87,9 @@ it behind a reverse proxy that does both.
 ## How it works
 
 ```
-RoxChain blocks ──► relayer: verify headers, take tip, build window root
+RoxChain blocks ──► relayer: verify headers and signatures, take the tip
                         │
-                        ▼  anchor(seq, blockNumber, blockHash, windowRoot)
+                        ▼  anchor(seq, blockNumber, blockHash)
                  Base: RoxChainAnchor  (submitter = RoxCustody vault, admin = second RoxCustody vault)
                         ▲
 verifier: findAnchor(N) → walk headers N…tip from any RoxChain RPC → compare
@@ -103,8 +103,8 @@ and to all transactions, receipts and state through the header roots. See
 
 | Path | What |
 |---|---|
-| `spec/SPEC.md` | Normative spec: QBFT block hash, window root, anchor hash, verification |
-| `packages/core` | Block hash, Merkle window, header walk, contract reader, RPC client |
+| `spec/SPEC.md` | Normative spec: QBFT block hash, anchor hash, verification |
+| `packages/core` | Block hash, anchor hash, header walk, contract reader, RPC client |
 | `packages/verifier` | `rox-verify` CLI, watcher, HTTP API and library |
 | `packages/relayer` | Anchoring loop, Postgres store, signer interface |
 | `contracts/` | `RoxChainAnchor.sol` (Foundry), tests, deploy script |

@@ -1,6 +1,11 @@
-import type { BlockRef } from './merkle.ts';
 import { computeQbftBlockHash } from './qbft.ts';
 import type { RpcBlockHeader } from './qbft.ts';
+
+/** A RoxChain block: its number and its QBFT on-chain hash (SPEC §3). */
+export interface BlockRef {
+  number: bigint;
+  hash: string;
+}
 
 export interface HeaderSource {
   /** Headers [from, to] inclusive, ascending. Throws if any is unavailable. */

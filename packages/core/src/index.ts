@@ -14,13 +14,6 @@ export {
 } from "./seals.ts";
 export type { ValidatorSet } from "./seals.ts";
 export {
-  blockLeaf,
-  windowRoot,
-  windowProof,
-  verifyWindowProof,
-} from "./merkle.ts";
-export type { BlockRef } from "./merkle.ts";
-export {
   computeAnchorHash,
   encodeAnchorCall,
   GENESIS_PREV_ANCHOR_HASH,
@@ -31,7 +24,7 @@ export type { AnchorFields } from "./anchor.ts";
 export { JsonRpc, RpcError, RpcTransportError } from "./rpc.ts";
 export type { JsonRpcOptions } from "./rpc.ts";
 export { ChainMismatchError, walkHeaders } from "./walk.ts";
-export type { HeaderSource, RoxSource, WalkOptions } from "./walk.ts";
+export type { BlockRef, HeaderSource, RoxSource, WalkOptions } from "./walk.ts";
 export { AnchorReader, anchorRecords } from "./contract.ts";
 export type { AnchorRecord, AnchorSnapshot, AnchorSource } from "./contract.ts";
 export { Alerter } from "./alert.ts";

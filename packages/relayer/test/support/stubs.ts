@@ -67,12 +67,12 @@ export class ScriptedSigner implements AnchorSigner {
   /** Execute the newest submission on the fake contract. */
   mine(): void {
     const s = this.submissions.at(-1)!;
-    const [seq, blockNumber, blockHash, windowRoot] = roxChainAnchorInterface.decodeFunctionData('anchor', s.callData);
+    const [seq, blockNumber, blockHash] = roxChainAnchorInterface.decodeFunctionData('anchor', s.callData);
     if (seq !== BigInt(this.anchors.list.length)) {
       s.status = { state: 'failed', detail: 'WrongSeq' };
       return;
     }
-    this.anchors.append(blockNumber, blockHash, windowRoot);
+    this.anchors.append(blockNumber, blockHash);
     s.status = { state: 'mined', txHash: '0x' + '11'.repeat(32) };
   }
 }

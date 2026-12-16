@@ -376,14 +376,14 @@ for (const [name, makeStore] of backends) {
     const { start, anchors } = await setup(store);
     const r = start();
     await r.tick();
-    anchors.append(10n, keccak256('0x01'), keccak256('0x02'));
+    anchors.append(10n, keccak256('0x01'));
     await r.tick();
     assert.match(r.state.halted!, /not the one we stored/);
   });
 
   t('a fake anchor for a future block: alert and hold', async (store) => {
     const { start, anchors, signer, alerter } = await setup(store);
-    anchors.append(1_000_000n, keccak256('0x01'), keccak256('0x02'));
+    anchors.append(1_000_000n, keccak256('0x01'));
     await start().tick();
     assert.ok(alerter.has('ahead'));
     assert.equal(signer.submissions.length, 0);
@@ -482,7 +482,7 @@ test('config: defaults, and every problem reported at once', () => {
     ANCHOR_CONTRACT: '0x' + 'c0'.repeat(20),
   };
   const c = loadConfig(good);
-  assert.deepEqual([c.enabled, c.intervalMs, c.safetyMargin, c.maxWindow, c.httpHost], [false, 600_000, 2n, 10_000n, '127.0.0.1']);
+  assert.deepEqual([c.enabled, c.intervalMs, c.safetyMargin, c.maxWindow, c.httpHost], [false, 600_000, 2n, 1_000n, '127.0.0.1']);
   assert.throws(
     () => loadConfig({ ...good, ROX_RPC_URL: 'ftp://x', ANCHOR_CONTRACT: '0x12', MAX_WINDOW: '0', BASE_CHAIN_ID: '' }),
     (e: Error) => ['ROX_RPC_URL', 'ANCHOR_CONTRACT', 'MAX_WINDOW', 'BASE_CHAIN_ID'].every((n) => e.message.includes(n)),
