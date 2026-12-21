@@ -38,20 +38,23 @@ Get the contract address from a source you trust: a fake contract would
 "verify" a fake chain. The tool checks block headers; it does not yet check the
 transactions a node lists for a block against that block's header.
 
-A full `chain` run is long on a long chain: about 2,700 headers per second
-against a local node, so roughly 3 hours per year of 1-second blocks.
+A full `chain` run is long on a long chain: about 1,800 headers per second
+from the public node, so roughly 5 hours per year of 1-second blocks.
+`--fetch-ahead <n>` sets how many requests run at once (default 4); lower it
+if the node limits requests.
 
 **Watcher.** `chain --follow` checks everything once, then each new anchor as it
 becomes final. It alerts on a mismatch, on missing anchors and on repeated RPC
-failures. After a restart it starts from genesis again; `--from-seq <n>` skips
-ahead by trusting the contract's record of the earlier anchors. Blocks it has
-already checked are not read again, so also run a plain `chain` from time to
-time.
+failures. With `--state <file>` it saves its progress and continues from there
+after a restart; if the contract's record of the saved anchor has changed, that
+is a mismatch. Blocks it has already checked are not read again, so it also
+checks the whole chain from genesis again in the background, once a week by
+default (`--full-every <hours>`). Without `--state`, every start begins at genesis.
 
 ```bash
 docker build --target watcher -t roxchain-anchor-watcher .
-docker run -d --restart unless-stopped -e ROX_RPC_URL -e BASE_RPC_URL -e ANCHOR_CONTRACT \
-  -e ALERT_WEBHOOK_URL roxchain-anchor-watcher
+docker run -d --restart unless-stopped -v roxchain-watcher:/var/lib/rox-verify \
+  -e ROX_RPC_URL -e BASE_RPC_URL -e ANCHOR_CONTRACT -e ALERT_WEBHOOK_URL roxchain-anchor-watcher
 ```
 
 **HTTP API.** For apps that want an answer without running the check themselves.
@@ -106,7 +109,7 @@ and to all transactions, receipts and state through the header roots. See
 | `spec/SPEC.md` | Normative spec: QBFT block hash, anchor hash, verification |
 | `packages/core` | Block hash, anchor hash, header walk, contract reader, RPC client |
 | `packages/verifier` | `rox-verify` CLI, watcher, HTTP API and library |
-| `packages/relayer` | Anchoring loop, Postgres store, signer interface |
+| `packages/relayer` | Anchoring loop, RoxCustody signer, single-instance lease |
 | `contracts/` | `RoxChainAnchor.sol` (Foundry), tests, deploy script |
 | `test-vectors/` | Real Besu QBFT headers with expected hashes |
 | `devnet/` | Local 4-validator QBFT network with RoxChain's forks (Cancun, zero base fee); `qbftConfigFile.idle.json` imitates RoxChain's slower idle blocks |
@@ -115,7 +118,7 @@ and to all transactions, receipts and state through the header roots. See
 | `tools/integration.sh` | Full local test of everything except RoxCustody |
 | `tools/idle-rehearsal.sh` | The relayer and watcher on a chain with slow idle blocks |
 | `local/` | Scripts to run everything on one machine with RoxCustody |
-| `docker-compose.yml` | Production stack: relayer, database, watcher, API |
+| `docker-compose.yml` | Production stack: relayer, watcher, API |
 | `docs/guide.md` | Full guide: how it works, API reference, going to production |
 
 ## Requirements
@@ -123,7 +126,6 @@ and to all transactions, receipts and state through the header roots. See
 - Node.js ≥ 22.18 (runs TypeScript directly; no build step)
 - Foundry (`forge`, `anvil`, `cast`)
 - Besu (only for the local devnet), e.g. `BESU=/path/to/besu`
-- Docker (only for the integration test's Postgres)
 
 ## Quick start
 
@@ -134,7 +136,7 @@ git clone --depth 1 --branch v1.9.7 https://github.com/foundry-rs/forge-std cont
 npm test                 # unit tests + contract tests
 npm run typecheck
 
-BESU=/path/to/besu npm run test:integration   # devnet + anvil + Postgres, end to end
+BESU=/path/to/besu npm run test:integration   # devnet + anvil, end to end
 BESU=/path/to/besu npm run test:idle          # slow idle blocks, about 4 minutes
 ```
 
@@ -152,22 +154,25 @@ node --env-file=.env packages/relayer/src/main.ts --dry-run
 ```
 
 A dry run verifies the next window and prints the exact call without sending
-anything. The real loop needs `ANCHORING_ENABLED=true`, `ROX_VALIDATORS`, a
-database and the `CUSTODY_*` settings. Give each relayer its own RoxCustody API key: custody
+anything. The real loop needs `ANCHORING_ENABLED=true`, `ROX_VALIDATORS` and the
+`CUSTODY_*` settings. Give each relayer its own RoxCustody API key: custody
 deletes a key when two processes use it.
 
 How the loop stays safe:
 
-- The exact call is stored in Postgres before it is submitted and never changes
-  for that `seq`. After a crash it resends with the same idempotency key.
-- One anchor is in flight at a time. A database lock refuses a second relayer.
+- It keeps no database. Each anchor covers one `ANCHOR_INTERVAL_MIN` period by
+  the block timestamps, so the call for a `seq` follows from the contract and the
+  headers alone. After a crash it builds the same call and resends it with the
+  same idempotency key; custody returns the transaction it already has.
+- One anchor is in flight at a time. A lease file (`LOCK_FILE`) refuses a second relayer.
 - A new attempt is made only after the signer reports a final failure and the
   contract still expects that `seq`.
 - Inclusion and finality are read from the contract. The signer's word is a hint.
 - It anchors only a block signed by a quorum of the validators in
   `ROX_VALIDATORS`, so a compromised RoxChain node cannot pass off a false chain.
-- It **halts** and alerts if RoxChain headers do not add up twice in a row, or if
-  Base holds a different anchor than the one stored. Restart it after someone has looked.
+- It **halts** and alerts if RoxChain headers do not add up twice in a row, for
+  example when the next range does not link to a false anchor on Base. Restart it
+  after someone has looked.
 
 `/metrics` (Prometheus) and `/health` are on port 9464.
 
