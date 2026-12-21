@@ -20,6 +20,7 @@ devnet/.data*/
 # Local RoxCustody test data: keys, logs, chain state
 local/.data/
 
-# Company documents, not for the public repository
-docs/internal/
+# Documents stay on this computer. The API description is kept: a test reads it.
+docs/*
+!docs/openapi.json
 relayer.lock
