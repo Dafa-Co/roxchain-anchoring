@@ -1,0 +1,43 @@
+# Production stack. Settings come from .env (see .env.example and docs/guide.md).
+#   docker compose up -d                  the relayer
+#   docker compose up -d watcher api      the parts anyone can run, ideally on another machine
+services:
+  relayer: # exactly one: custody deletes an API key that two programs use
+    build: { context: ., target: relayer }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HTTP_HOST: 0.0.0.0
+      HTTP_PORT: 9464
+    ports:
+      - "127.0.0.1:9464:9464"
+    volumes:
+      - relayer:/var/lib/roxchain-anchor # the lease that keeps a second relayer from starting
+
+  watcher:
+    profiles: [public]
+    build: { context: ., target: watcher }
+    restart: unless-stopped
+    environment: &public
+      ROX_RPC_URL: ${ROX_RPC_URL:-}
+      BASE_RPC_URL: ${BASE_RPC_URL:-}
+      ANCHOR_CONTRACT: ${ANCHOR_CONTRACT:-}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    volumes:
+      - watcher:/var/lib/rox-verify # where it continues from after a restart
+
+  api: # no TLS or rate limit of its own: put a reverse proxy in front
+    profiles: [public]
+    build: { context: ., target: api }
+    restart: unless-stopped
+    environment:
+      <<: *public
+      API_MAX_HEADERS: ${API_MAX_HEADERS:-}
+      API_MAX_CONCURRENT: ${API_MAX_CONCURRENT:-}
+      API_CORS_ORIGIN: ${API_CORS_ORIGIN:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  relayer:
+  watcher:

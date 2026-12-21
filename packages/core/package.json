@@ -1,0 +1,13 @@
+{
+  "name": "@roxchain-anchor/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared, dependency-light primitives: QBFT block hash, anchor hash, header-chain verification.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "ethers": "^6.15.0"
+  }
+}

@@ -1,0 +1,12 @@
+.git
+**/node_modules
+dist
+contracts
+devnet
+.env
+.env.*
+*.key
+local
+docs
+.github
+./docs

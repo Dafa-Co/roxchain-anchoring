@@ -1,0 +1,26 @@
+node_modules/
+*.log
+dist/
+
+# Foundry
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+contracts/lib/
+
+# Local devnet (throwaway keys and chain data)
+devnet/.data*/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.key
+
+# Local RoxCustody test data: keys, logs, chain state
+local/.data/
+
+# Documents stay on this computer. The API description is kept: a test reads it.
+docs/*
+!docs/openapi.json
+relayer.lock

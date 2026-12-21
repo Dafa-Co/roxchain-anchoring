@@ -1,0 +1,10 @@
+{
+  "name": "@roxchain-anchor/relayer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Anchors RoxChain block hashes on Base through a pluggable signer.",
+  "dependencies": {
+    "@roxchain-anchor/core": "0.1.0"
+  }
+}
