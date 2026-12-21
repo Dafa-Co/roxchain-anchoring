@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { Alerter, AnchorReader, JsonRpc } from "@roxchain-anchor/core";
 import { ChainAuditor, verifyRange } from "./verify.ts";
+import { Watcher } from "./watch.ts";
 import type {
   AuditResult,
   RangeResult,
@@ -26,10 +27,13 @@ Required (flag or environment variable):
 Options:
   --json                machine-readable output
   --batch-size <n>      RoxChain headers per request (default 100)
+  --fetch-ahead <n>     RoxChain requests in flight at once (default 4)
   --limit <n>           anchors: how many to list (default 20)
   --from-seq <n>        chain: start at this anchor and trust the one before it
   --interval <seconds>  --follow: time between checks (default 60)
   --max-lag <minutes>   --follow: alert if no new anchor is final for this long (default 60)
+  --state <file>        --follow: keep progress here, and continue from it after a restart
+  --full-every <hours>  --follow: check again from genesis this often (default 168, a week)
   --webhook <url>       --follow: post alerts here (ALERT_WEBHOOK_URL)
 
 Exit codes: 0 verified, 1 MISMATCH or WRONG_HASH, 2 not anchored or not final yet, 3 could not check
@@ -57,10 +61,13 @@ function parse() {
         json: { type: "boolean", default: false },
         follow: { type: "boolean", default: false },
         "batch-size": { type: "string", default: "100" },
+        "fetch-ahead": { type: "string", default: "4" },
         limit: { type: "string", default: "20" },
         "from-seq": { type: "string", default: "0" },
         interval: { type: "string", default: "60" },
         "max-lag": { type: "string", default: "60" },
+        state: { type: "string" },
+        "full-every": { type: "string", default: "168" },
         webhook: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
       },
@@ -77,6 +84,16 @@ function integer(name: string, value: string | undefined, min = 0n): bigint {
     );
   }
   return BigInt(value);
+}
+
+/** More than this mostly adds load on the node: 16 measured no faster than 8. */
+const MAX_FETCH_AHEAD = 64n;
+
+function fetchAhead(value: string | undefined): number {
+  const n = integer("--fetch-ahead", value, 1n);
+  if (n > MAX_FETCH_AHEAD)
+    throw new UsageError(`--fetch-ahead must be at most ${MAX_FETCH_AHEAD}`);
+  return Number(n);
 }
 
 function required(
@@ -149,59 +166,19 @@ function printAudit(r: AuditResult): void {
 }
 
 async function follow(
-  auditor: ChainAuditor,
-  opts: {
-    intervalMs: number;
-    maxLagMs: number;
-    alerter: Alerter;
-    json: boolean;
-  },
+  watcher: Watcher,
+  opts: { intervalMs: number; json: boolean },
 ) {
-  const { alerter } = opts;
   const controller = new AbortController();
-  for (const s of ["SIGINT", "SIGTERM"] as const)
-    process.once(s, () => controller.abort());
-  let lastProgress = Date.now();
+  for (const sig of ["SIGINT", "SIGTERM"] as const)
+    process.once(sig, () => controller.abort());
   let lastSeq: bigint | undefined;
-  let failures = 0;
   while (!controller.signal.aborted) {
-    try {
-      const r = await auditor.advance();
-      failures = 0;
-      alerter.clear("rpc");
-      if (opts.json)
-        console.log(toJson({ time: new Date().toISOString(), ...r }));
-      if (r.status === "MISMATCH") {
-        await alerter.raise(
-          "mismatch",
-          "critical",
-          `RoxChain does not match its anchors at block ${r.mismatch!.block}: ${r.mismatch!.reason}`,
-        );
-      } else {
-        alerter.clear("mismatch");
-        if (r.nextSeq !== lastSeq) {
-          if (!opts.json) printAudit(r);
-          lastSeq = r.nextSeq;
-          lastProgress = Date.now();
-          alerter.clear("lag");
-        } else if (Date.now() - lastProgress > opts.maxLagMs) {
-          await alerter.raise(
-            "lag",
-            "high",
-            `no new final anchor for ${Math.round((Date.now() - lastProgress) / 60_000)} minutes`,
-          );
-        }
-      }
-    } catch (e) {
-      failures++;
-      console.error(`check failed: ${(e as Error).message}`);
-      if (failures >= 3)
-        await alerter.raise(
-          "rpc",
-          "high",
-          `cannot verify, ${failures} failures in a row: ${(e as Error).message}`,
-        );
-    }
+    const r = await watcher.tick();
+    if (r && opts.json)
+      console.log(toJson({ time: new Date().toISOString(), ...r }));
+    else if (r && r.status !== "MISMATCH" && r.nextSeq !== lastSeq) printAudit(r);
+    if (r && r.status !== "MISMATCH") lastSeq = r.nextSeq;
     await sleep(opts.intervalMs, undefined, {
       signal: controller.signal,
     }).catch(() => {}); // aborted: loop ends
@@ -237,14 +214,19 @@ async function main(): Promise<number> {
   }
   if (v.follow && command !== "chain")
     throw new UsageError("--follow works with the chain command only");
+  if (v.state !== undefined && !v.follow)
+    throw new UsageError("--state works with chain --follow only");
+  if (v.state !== undefined && v["from-seq"] !== "0")
+    throw new UsageError("--state and --from-seq cannot be used together");
   const blocks = args.map((a) => integer("a block number", a));
   if (blocks.length === 2 && blocks[0]! > blocks[1]!)
     throw new UsageError(
       "the range must go from the lower to the higher block",
     );
 
+  const base = new JsonRpc(required("base-rpc", v["base-rpc"], "BASE_RPC_URL"));
   const anchors = new AnchorReader(
-    new JsonRpc(required("base-rpc", v["base-rpc"], "BASE_RPC_URL")),
+    base,
     required("contract", v.contract, "ANCHOR_CONTRACT"),
   );
 
@@ -285,6 +267,7 @@ async function main(): Promise<number> {
     rox: new JsonRpc(required("rox-rpc", v["rox-rpc"], "ROX_RPC_URL")),
     anchors,
     batchSize: Number(integer("--batch-size", v["batch-size"], 1n)),
+    fetchAhead: fetchAhead(v["fetch-ahead"]),
     onProgress: (block, target) => {
       if (!process.stderr.isTTY || Date.now() - lastPrint < 500) return;
       lastPrint = Date.now();
@@ -295,18 +278,32 @@ async function main(): Promise<number> {
     void (lastPrint && process.stderr.write("\r\x1b[K"));
 
   if (command === "chain") {
-    const auditor = new ChainAuditor(ctx, integer("--from-seq", v["from-seq"]));
     if (v.follow) {
-      await follow(auditor, {
-        intervalMs: Number(integer("--interval", v.interval, 1n)) * 1000,
-        maxLagMs: Number(integer("--max-lag", v["max-lag"], 1n)) * 60_000,
-        alerter: new Alerter("rox-verify", {
-          webhookUrl: v.webhook || process.env.ALERT_WEBHOOK_URL || undefined,
-        }),
-        json: v.json,
-      });
+      const intervalMs = Number(integer("--interval", v.interval, 1n)) * 1000;
+      const maxLagMs = Number(integer("--max-lag", v["max-lag"], 1n)) * 60_000;
+      const fullEveryMs = Number(integer("--full-every", v["full-every"], 1n)) * 3_600_000;
+      const fromSeq = integer("--from-seq", v["from-seq"]);
+      const watcher = new Watcher(
+        ctx,
+        {
+          baseChainId: await base.chainId(),
+          contract: anchors.address,
+          alerter: new Alerter("rox-verify", {
+            webhookUrl: v.webhook || process.env.ALERT_WEBHOOK_URL || undefined,
+          }),
+          maxLagMs,
+          fullEveryMs,
+          ...(v.state === undefined ? {} : { statePath: v.state }),
+        },
+        fromSeq,
+      );
+      await follow(watcher, { intervalMs, json: v.json });
+      // A full check from genesis may still be running and would keep the process up for hours.
+      // Stopping it is safe: progress is only saved after a check passes, and saving is atomic.
+      if (watcher.fullCheck()) process.exit(0);
       return 0;
     }
+    const auditor = new ChainAuditor(ctx, integer("--from-seq", v["from-seq"]));
     const r = await auditor.advance();
     clearProgress();
     if (v.json) console.log(toJson(r));

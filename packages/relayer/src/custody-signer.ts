@@ -1,4 +1,5 @@
-import type { AnchorSigner, SubmissionStatus } from "./signer.ts";
+import { IdempotencyConflict } from "./signer.ts";
+import type { AnchorSigner, Submission, SubmissionStatus } from "./signer.ts";
 
 export interface CustodySignerOptions {
   /** e.g. http://rox.localhost:4000/api/integration */
@@ -26,7 +27,10 @@ export class CustodyApiError extends Error {
   }
 }
 
-/** COMPLETED means a successful receipt, not finality. Anything not listed is `unknown`. */
+/**
+ * COMPLETED means a successful receipt, not finality. Anything not listed is `unknown`.
+ * The failed ones are final in RoxCustody: a finished transaction is never updated again.
+ */
 const STATES = new Map<string, SubmissionStatus["state"]>(
   Object.entries({
     PENDING: "pending",
@@ -39,6 +43,15 @@ const STATES = new Map<string, SubmissionStatus["state"]>(
     CANCELLED: "failed",
   } as const),
 );
+
+const FINISHED = [
+  "COMPLETED",
+  "BLOCKCHAINREJECTED",
+  "ERROR",
+  "INSUFFICIENTGASFEES",
+  "CANCELLED",
+  "REJECTED",
+];
 
 export function mapCustodyStatus(t: CustodyTransaction): SubmissionStatus {
   const state = STATES.get(t.status) ?? "unknown";
@@ -75,31 +88,53 @@ export class CustodySigner implements AnchorSigner {
     this.timeoutMs = opts.timeoutMs ?? 30_000;
   }
 
+  /**
+   * RoxCustody returns the stored transaction for a known key and the same
+   * call, whatever its status, before checking fees or sending anything; a key
+   * with a different call answers 409 (contract-calls.service.ts,
+   * checkEarlyIdempotency).
+   */
   async submit(req: {
     to: string;
     callData: string;
     idempotencyKey: string;
-  }): Promise<{ submissionId: string }> {
-    const { contractCall } = await this.request<{
-      contractCall: CustodyTransaction;
-    }>("POST", "/contract-calls/evm", {
-      walletId: this.walletId,
-      contractAddress: req.to,
-      callData: req.callData,
-      idempotencyKey: req.idempotencyKey,
-    });
+  }): Promise<Submission> {
+    let contractCall: CustodyTransaction | undefined;
+    try {
+      ({ contractCall } = await this.request<{
+        contractCall: CustodyTransaction;
+      }>("POST", "/contract-calls/evm", {
+        walletId: this.walletId,
+        contractAddress: req.to,
+        callData: req.callData,
+        idempotencyKey: req.idempotencyKey,
+      }));
+    } catch (e) {
+      if (e instanceof CustodyApiError && e.status === 409)
+        throw new IdempotencyConflict(e.message);
+      throw e;
+    }
     if (contractCall?.id === undefined)
       throw new Error(
         "RoxCustody accepted the call but returned no transaction id",
       );
-    return { submissionId: String(contractCall.id) };
+    return { id: String(contractCall.id), status: mapCustodyStatus(contractCall) };
   }
 
-  async getStatus(submissionId: string): Promise<SubmissionStatus> {
-    const { transaction } = await this.request<{
-      transaction: CustodyTransaction;
-    }>("GET", `/transactions/${encodeURIComponent(submissionId)}`);
-    return mapCustodyStatus(transaction);
+  /** The wallet belongs to the relayer alone, so any unfinished transaction from it is ours. */
+  async hasUnfinished(): Promise<boolean> {
+    const query = new URLSearchParams({
+      "filters[walletId]": String(this.walletId),
+      "filters[status]": `notin(${FINISHED.join(",")})`,
+      limit: "1",
+    });
+    const { data } = await this.request<{ data?: unknown[] }>(
+      "GET",
+      `/transactions?${query}`,
+    );
+    if (!Array.isArray(data))
+      throw new Error("RoxCustody returned no transaction list");
+    return data.length > 0;
   }
 
   /** Asked from custody, not from configuration, so a wrong wallet id is noticed. */

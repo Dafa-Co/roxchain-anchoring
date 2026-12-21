@@ -46,13 +46,13 @@ Each block contains the hash of the block before it. Changing an old block chang
 
 ### The life of one anchor
 
-1. The relayer picks the next range of blocks, staying 2 blocks behind the newest one.
+1. The relayer picks the next range of blocks: from the block after the last anchor to the last block of that block's 10-minute period, measured by the time in the block headers. The range is known once a block of the next period exists.
 2. It checks that enough of the trusted validators signed the last block of the range, recalculates every block hash itself, and checks that each block links to the one before.
-3. It saves the exact call in its database, **before** sending anything.
+3. It asks RoxCustody to send the call, with an idempotency key made of the anchor's number and the attempt.
 4. RoxCustody simulates the call, signs it and sends it to Base.
 5. The relayer reads the contract until the anchor is there and Base has finalized it.
 
-In the database, an anchor goes through `PREPARED`, `SUBMITTED`, `INCLUDED` and `FINALIZED`.
+The relayer keeps no database. The range follows only from the contract and the block headers, so after a restart the relayer builds exactly the same call, and RoxCustody answers the same key with the transaction it already has.
 
 ### Who can do what
 
@@ -65,12 +65,14 @@ If the submitter key were stolen, the thief could add false new anchors but coul
 
 ### When something goes wrong
 
-- **The relayer crashes:** it continues from its database. A repeated request returns the same custody transaction, so no duplicate is sent.
+- **The relayer crashes:** it builds the same call again and sends it with the same key. RoxCustody returns the transaction it already has, so no duplicate is sent. If earlier attempts failed, it walks past their keys.
 - **RoxCustody is down:** the relayer waits, alerts after three failures, and continues when custody is back.
-- **Two relayers are started on the same database:** a database lock refuses the second one.
+- **An attempt fails for good:** if the contract still expects that anchor, the relayer sends it again with the next key, after a back-off.
+- **The settings change while an anchor is in flight:** the new call no longer matches the key, and RoxCustody refuses it. The relayer waits until nothing of ours is unfinished in custody, then uses the next key.
+- **A second relayer is started:** it finds the lease file held and refuses to start. Keep the file on a volume that both would share (`LOCK_FILE`; Docker Compose does this).
 - **RoxChain's blocks do not add up:** the relayer alerts, submits nothing and reads them again. If they are still wrong, it stops until a person has looked.
 - **A block names validators we do not trust:** the relayer alerts and anchors nothing until `ROX_VALIDATORS` is updated. See [The validator list](#the-validator-list).
-- **Base holds a different anchor than ours:** the relayer stops and alerts at once. A person must look before restarting it.
+- **Base holds a false anchor:** the next range does not link to it, so the relayer stops and alerts. A person must look before restarting it.
 
 ## 3. What has been tested
 
@@ -84,7 +86,9 @@ If the submitter key were stolen, the thief could add false new anchors but coul
 | RoxCustody services stopped and restarted | Waited, then continued |
 | Public verifier against those anchors | Verified; a made-up hash was rejected |
 
-Still to do: a public test network (Base Sepolia), then Base mainnet.
+These ran before the relayer dropped its database (16 December 2026). The new relayer passes the local end-to-end and idle tests, but has not yet run against RoxCustody itself: its key handling and the "anything unfinished" query need that run.
+
+Still to do: the runs above with the new relayer, a public test network (Base Sepolia), then Base mainnet.
 
 ## 4. How to use it: check RoxChain
 
@@ -106,7 +110,7 @@ There is no public contract address yet. With the local setup of section 6 runni
 | Check that a block has a given hash | `node dist/rox-verify.mjs block 5000 --hash 0x...` |
 | Check a range | `node dist/rox-verify.mjs range 100 6200` |
 | Check everything anchored so far | `node dist/rox-verify.mjs chain` |
-| Keep checking new anchors (watcher) | `node dist/rox-verify.mjs chain --follow` |
+| Keep checking new anchors (watcher) | `node dist/rox-verify.mjs chain --follow --state watcher.json` |
 | List recent anchors | `node dist/rox-verify.mjs anchors` |
 
 Example:
@@ -345,7 +349,7 @@ For developers at Rox: this anchors real RoxChain blocks through RoxCustody on y
 ### Every day
 
 ```bash
-local/start.sh                 # test chain, RoxCustody, signing nodes, relayer database
+local/start.sh                 # test chain, RoxCustody, signing nodes
 local/run-relayer.sh           # anchors until Ctrl+C
 local/run-api.sh               # optional: the HTTP API, in another terminal
 local/verify.sh block 5000     # check a block, in another terminal
@@ -399,10 +403,10 @@ Do all of this on **Base Sepolia** first (`BASE_CHAIN_ID=84532`), then on **Base
    | `ROX_VALIDATORS` | Who signs RoxChain blocks. See [The validator list](#the-validator-list) |
    | `BASE_RPC_URL`, `BASE_CHAIN_ID` | Base node, and `84532` or `8453` |
    | `ANCHOR_CONTRACT` | The address from step 2 |
-   | `POSTGRES_PASSWORD` | For the database that Docker Compose starts. Letters and digits only |
    | `CUSTODY_API_URL`, `CUSTODY_API_KEY`, `CUSTODY_WALLET_ID` | RoxCustody address ending in `/api/integration`, the anchoring vault's API key, its wallet id |
-   | `ANCHOR_INTERVAL_MIN` | Minutes between anchors (default 10) |
+   | `ANCHOR_INTERVAL_MIN` | Length of the periods an anchor covers, in minutes (default 10). Changing it while an anchor is in flight makes the relayer wait for that anchor first |
    | `MAX_WINDOW` | Most blocks per anchor (default 1,000). It can be changed at any time, up to the contract's `MAX_STEP`. Larger makes checks of old blocks slower |
+   | `FETCH_AHEAD` | RoxChain requests in flight at once while reading headers (default 4, at most 64). Lower it if the node limits requests |
    | `ALERT_WEBHOOK_URL` | Where alerts are sent. Set it in production |
 
 5. **Test without sending anything:**
@@ -420,7 +424,7 @@ Do all of this on **Base Sepolia** first (`BASE_CHAIN_ID=84532`), then on **Base
    docker compose logs -f relayer
    ```
 
-   Run exactly one relayer. The first run catches up from block 0: about 170 anchors of 10,000 blocks for a chain of 1.7 million blocks, which takes roughly an hour and a half at 300 blocks per second.
+   Run exactly one relayer. The first run catches up from block 0, one 10-minute period after another: about 3,000 anchors of 600 blocks for a chain of 1.8 million blocks. Reading and checking the headers takes about 15 minutes, at about 1,800 blocks per second from the public node; each anchor also has to go through RoxCustody and Base, one at a time.
 
 7. **Start the watcher and the API**, ideally on another machine that uses a different RoxChain node. They need only `ROX_RPC_URL`, `BASE_RPC_URL`, `ANCHOR_CONTRACT` and `ALERT_WEBHOOK_URL` in `.env`:
 
@@ -430,16 +434,18 @@ Do all of this on **Base Sepolia** first (`BASE_CHAIN_ID=84532`), then on **Base
 
    Put a reverse proxy with HTTPS and a rate limit in front of the API.
 
+   The watcher saves its progress in the `watcher` volume and continues from it after a restart. The first start checks the whole chain from genesis, which can take hours. After that it checks only new anchors, and once a week it checks everything from genesis again in the background (`--full-every <hours>`). Deleting the volume makes it start over.
+
 8. **Publish the contract address** where people will look for it: the website, the documentation and this repository. To publish the downloads too, push a version tag such as `v0.1.0`; GitHub then builds and attaches `rox-verify.mjs` and the API.
 
 ### Anchoring rhythm and alert timings
 
-From block 3,500,000, RoxChain makes a block every second when there are transactions and every minute when idle. The relayer anchors on a timer, so the rhythm of anchors does not change: every `ANCHOR_INTERVAL_MIN` minutes, with about 600 blocks when busy and about 10 when idle.
+Until block 3,500,000, RoxChain makes a block every second. From then on, a block every 2 seconds when there are transactions and every minute when idle. The relayer anchors one period of `ANCHOR_INTERVAL_MIN` minutes at a time, by the time in the block headers, so the rhythm of anchors does not change: 600 blocks per anchor before block 3,500,000, at most 300 when busy after it, and about 10 when idle. An anchor goes out once the first block of the next period exists: about a second after the period ends, or up to a minute when idle.
 
 | Setting | Default | On an idle chain |
 |---|---|---|
 | `ANCHOR_INTERVAL_MIN` | 10 | Unchanged |
-| `SAFETY_MARGIN` | 2 blocks | 2 blocks is up to 2 minutes. QBFT blocks are final at once and the relayer checks the validators' signatures, so 1 is also safe |
+| `SAFETY_MARGIN` | 0 blocks | Each block of margin is up to another minute. The relayer already waits for a block after the range, QBFT blocks are final at once, and it checks the validators' signatures |
 | `LAG_AFTER_MIN` (relayer) and `--max-lag` (watcher) | 3 × interval + 30, and 60 | Must stay above `ANCHOR_INTERVAL_MIN` + (`SAFETY_MARGIN` + 1) minutes + the time Base takes to finalize. The defaults leave room; check Base's finalization time on Sepolia |
 
 `npm run test:idle` rehearses this on a local network whose idle blocks come every 5 seconds. It checks three things:
@@ -463,6 +469,16 @@ The relayer serves two pages on port 9464:
 | `has not landed ... after submission` | Check the transaction in RoxCustody, and the wallet's ETH balance |
 | `no anchor was finalized for ...` | Check the relayer log, RoxCustody and the Base RPC |
 | `RoxCustody rejected the API key` | The key was probably deleted because two programs used it. Generate a new one and find the second program |
+
+The watcher sends these, from `rox-verify`:
+
+| Alert | What to do |
+|---|---|
+| `RoxChain does not match its anchors` | Check with another RoxChain node. If it agrees, history was changed after it was anchored: treat it as an incident |
+| `the full check from genesis found ...` | The same, for a block older than the saved progress. It repeats every round until the chain checks out again |
+| `no new final anchor for ...` | The relayer is not anchoring. Check its health page and log |
+| `cannot verify, ... failures in a row` | The watcher cannot read RoxChain or Base. Check its RPC URLs |
+| `cannot save progress to ...` | Check the `watcher` volume. Until it is fixed, a restart checks again from genesis |
 
 ### The validator list
 
@@ -493,7 +509,7 @@ Needed if a false anchor was added, for example with a stolen submitter key. It 
 1. **Stop the relayer**, and use the admin vault to replace the submitter with a wallet you control: `setSubmitter(<address>)`. Nothing more can then be added by the thief.
 2. **Find the last good anchor:** run `node dist/rox-verify.mjs chain`. It names the first bad anchor and the last block that checked out.
 3. **Deploy a new contract** as in step 2 of this section, with a new anchoring vault.
-4. **Set the new values in `.env`:** `ANCHOR_CONTRACT`, `CUSTODY_API_KEY` and `CUSTODY_WALLET_ID`. Keep the database, which stores each contract's anchors separately. Start the relayer; it anchors again from block 0.
+4. **Set the new values in `.env`:** `ANCHOR_CONTRACT`, `CUSTODY_API_KEY` and `CUSTODY_WALLET_ID`. Start the relayer; it anchors again from block 0. Its idempotency keys name the contract, so they do not clash with the old ones.
 5. **Update the watcher and the API** with the new address.
 6. **Publish the new address**, and say up to which block the old contract is valid. Up to there, it still proves when the blocks were first anchored.
 
@@ -503,5 +519,5 @@ The integration test carries out steps 1 to 4 on a local network.
 
 ```bash
 npm test                                                    # quick tests, needs Foundry
-BESU=/path/to/besu npm run test:integration        # full test, also needs Besu and Docker
+BESU=/path/to/besu npm run test:integration        # full test, also needs Besu
 ```

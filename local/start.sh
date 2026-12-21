@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts a local test chain in place of Base, RoxCustody, and the relayer's database.
+# Starts a local test chain in place of Base, and RoxCustody.
 # Custody's Base Sepolia (network 23) is sent to the test chain through environment variables,
 # so custody's own .env files stay untouched.
 set -euo pipefail
@@ -11,8 +11,6 @@ run() { # name, directory, command...
   echo $! >"$DATA/$name.pid"; echo "$name started (pid $!)"
 }
 run anvil "$DATA" anvil --port 18546 --chain-id 84532 --block-time 2 --slots-in-an-epoch 1 --state "$DATA/anvil-state.json" --silent
-docker start "$DB" 2>/dev/null ||
-  docker run -d --name "$DB" -p 127.0.0.1:18433:5432 -e POSTGRES_PASSWORD=local -e POSTGRES_DB=anchor postgres:16-alpine >/dev/null
 export RPC_HTTP_URLS='{"23":"http://127.0.0.1:18546"}'
 export SLACK_WEBHOOK_URL= # local test errors must not reach the team channel
 run corporate-api "$CUSTODY/roxcustody-corporate-api" node dist/src/main

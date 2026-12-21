@@ -35,6 +35,8 @@ export interface VerifyContext {
   anchors: AnchorSource;
   /** Headers per RoxChain request. */
   batchSize?: number | undefined;
+  /** RoxChain requests in flight at once (default 1). See {@link walkHeaders}. */
+  fetchAhead?: number | undefined;
   onProgress?: ((block: bigint, target: bigint) => void) | undefined;
 }
 
@@ -92,11 +94,13 @@ async function checkIdentity(
   snap: AnchorSnapshot,
 ): Promise<void> {
   const chainId = await ctx.rox.chainId();
+
   if (chainId !== snap.roxChainId) {
     throw new WrongNetworkError(
       `the RoxChain RPC is on chain ${chainId}, the contract anchors chain ${snap.roxChainId}`,
     );
   }
+
   for await (const genesis of walkHeaders(ctx.rox, 0n, 0n)) {
     if (!same(genesis.hash, snap.roxGenesisHash)) {
       throw new ChainMismatchError(
@@ -117,7 +121,7 @@ function checkTip(tip: BlockRef, anchor: AnchorRecord): void {
 }
 
 /**
- * Verify blocks [from, to] (SPEC §8.1, §8.2): walk every header from `from` to
+ * Verify blocks [from, to] (SPEC §7.1, §7.2): walk every header from `from` to
  * the anchor covering `to`, checking each anchor passed on the way.
  * `expectedHash` is a hash for block `to` obtained elsewhere, e.g. an explorer.
  */
@@ -127,14 +131,18 @@ export async function verifyRange(
   to: bigint,
   expectedHash?: string,
 ): Promise<RangeResult> {
+
   if (from < 0n || to < from)
     throw new RangeError("the range must satisfy 0 <= from <= to");
+
   const finalized = await ctx.anchors.snapshot("finalized");
   const latest = await requireLatest(ctx.anchors);
 
   const covers = (s: AnchorSnapshot | null): s is AnchorSnapshot =>
     !!s && s.hasAnchor && to <= s.lastBlockNumber;
+
   const snap = covers(finalized) ? finalized : latest;
+
   const result: RangeResult = {
     status: covers(finalized)
       ? "VERIFIED"
@@ -151,10 +159,12 @@ export async function verifyRange(
 
   try {
     await checkIdentity(ctx, snap);
+
     if (result.status === "NOT_YET_ANCHORED") return result;
 
     const firstSeq = await ctx.anchors.findAnchor(from, snap.baseBlock);
     const lastSeq = await ctx.anchors.findAnchor(to, snap.baseBlock);
+
     const [covering] = await ctx.anchors.anchors(
       lastSeq,
       lastSeq,
@@ -164,29 +174,37 @@ export async function verifyRange(
 
     let next = from;
     let parent: string | undefined;
+
     for await (const anchor of anchorRecords(
       ctx.anchors,
       firstSeq,
       lastSeq,
       snap.baseBlock,
     )) {
+
       let tip: BlockRef | undefined;
+
       const walk = walkHeaders(ctx.rox, next, anchor.blockNumber, {
         expectedParentHash: parent,
         batchSize: ctx.batchSize,
+        fetchAhead: ctx.fetchAhead,
       });
+
       for await (const block of walk) {
         tip = block;
         result.headersChecked++;
         if (block.number === to) result.blockHash = block.hash;
         ctx.onProgress?.(block.number, covering!.blockNumber);
       }
+      
       if (!tip)
         throw new Error(`anchor ${anchor.seq} does not advance the chain`);
+
       checkTip(tip, anchor);
       next = tip.number + 1n;
       parent = tip.hash;
     }
+
     if (result.blockHash === undefined)
       throw new Error(`block ${to} was not reached`);
     // Only now: the chain itself checked out, so the given hash is what is wrong.
@@ -201,11 +219,12 @@ export async function verifyRange(
 }
 
 /**
- * Whole-chain verification (SPEC §8.3), resumable: each `advance()` checks the
+ * Whole-chain verification (SPEC §7.3), resumable: each `advance()` checks the
  * anchors that became final since the last one. Position only moves past an
  * anchor once its whole window and anchor hash have checked out.
  */
 export class ChainAuditor {
+
   private readonly ctx: VerifyContext;
   private readonly fromSeq: bigint;
   private nextSeq: bigint;
@@ -213,15 +232,29 @@ export class ChainAuditor {
   /** Anchor nextSeq - 1, as verified (or as trusted, when starting mid-way). */
   private previous: AnchorRecord | undefined;
 
-  /** @param fromSeq start here, trusting the contract's record of the anchor before it. */
-  constructor(ctx: VerifyContext, fromSeq = 0n) {
+  /**
+   * @param fromSeq start here, trusting the contract's record of the anchor before it.
+   * @param checked that anchor (seq fromSeq - 1) as verified earlier, e.g. saved by the
+   *        watcher. Trusted instead of the contract's record: if the contract now says
+   *        otherwise, the result is MISMATCH.
+   */
+  constructor(ctx: VerifyContext, fromSeq = 0n, checked?: AnchorRecord) {
     if (fromSeq < 0n) throw new RangeError("fromSeq must not be negative");
+    if (checked !== undefined && checked.seq !== fromSeq - 1n)
+      throw new RangeError("checked must be the anchor just before fromSeq");
     this.ctx = ctx;
     this.fromSeq = fromSeq;
     this.nextSeq = fromSeq;
+    this.previous = checked;
+  }
+
+  /** The newest anchor verified so far, or the one trusted at the start. */
+  get lastChecked(): AnchorRecord | undefined {
+    return this.previous;
   }
 
   async advance(): Promise<AuditResult> {
+
     const result: AuditResult = {
       status: "VERIFIED",
       fromSeq: this.fromSeq,
@@ -306,6 +339,7 @@ export class ChainAuditor {
     const walk = walkHeaders(this.ctx.rox, start, anchor.blockNumber, {
       expectedParentHash: this.previous?.blockHash,
       batchSize: this.ctx.batchSize,
+      fetchAhead: this.ctx.fetchAhead,
     });
     for await (const block of walk) {
       tip = block;

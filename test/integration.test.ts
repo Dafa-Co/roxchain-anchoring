@@ -1,5 +1,5 @@
 /**
- * Real Besu devnet, real contract on anvil, real Postgres, the shipped CLI.
+ * Real Besu devnet, real contract on anvil, the shipped CLI.
  * Run through tools/integration.sh, which sets the environment.
  *
  * RoxCustody is NOT covered: anchors are sent with anvil's public dev keys by a
@@ -8,7 +8,9 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { RequestListener, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -18,7 +20,6 @@ import { Alerter, AnchorReader, JsonRpc, ROXCHAIN_ANCHOR_ABI, encodeAnchorCall }
 import { parseValidators } from '../packages/relayer/src/config.ts';
 import { Relayer, checkSetup } from '../packages/relayer/src/relayer.ts';
 import type { AnchorSigner } from '../packages/relayer/src/signer.ts';
-import { PgStore } from '../packages/relayer/src/store.ts';
 import { AnvilKeySigner as KeySigner } from './support/anvil-signer.ts';
 
 const env = (name: string): string => {
@@ -72,28 +73,19 @@ function cli(args: string[], extraEnv: Record<string, string> = {}): Promise<{ c
   });
 }
 
-let store = await openStore();
-function openStore() {
-  return PgStore.open(env('TEST_DATABASE_URL'), `84532:${contract.toLowerCase()}`, (e) => {
-    throw e;
-  });
-}
 after(async () => {
-  await store.close();
   servers.forEach((s) => s.close());
   provider.destroy();
 });
 
+const settings = {
+  baseChainId: 84532n, contract, epochSeconds: 3, safetyMargin: 0n, maxWindow: 1000n,
+  stuckAfterMs: 60_000, lagAfterMs: 120_000, validators,
+};
 const makeRelayer = (signer: AnchorSigner) =>
-  new Relayer({
-    rox, anchors, store, signer, alerter: new Alerter('integration'),
-    settings: {
-      baseChainId: 84532n, contract, intervalMs: 3000, safetyMargin: 2n, maxWindow: 1000n,
-      stuckAfterMs: 60_000, lagAfterMs: 120_000, validators,
-    },
-  });
-async function runUntil(relayer: Relayer, done: () => Promise<boolean>): Promise<void> {
-  for (let i = 0; i < 120; i++) {
+  new Relayer({ rox, anchors, signer, alerter: new Alerter('integration'), settings });
+async function runUntil(relayer: Relayer, done: () => Promise<boolean>, tries = 120): Promise<void> {
+  for (let i = 0; i < tries; i++) {
     await relayer.tick();
     assert.equal(relayer.state.halted, null);
     if (await done()) return;
@@ -101,7 +93,9 @@ async function runUntil(relayer: Relayer, done: () => Promise<boolean>): Promise
   }
   throw new Error('the relayer did not get there in time');
 }
-const finalizedUpTo = (seq: bigint) => async () => (await store.get(seq))?.status === 'FINALIZED';
+const finalizedUpTo = (seq: bigint, reader = anchors) => async () => ((await reader.snapshot('finalized'))?.nextSeq ?? 0n) > seq;
+/** Every anchor this signer sent has landed or failed: nothing of it is in flight. */
+const settled = (signer: AnchorSigner) => async () => !(await signer.hasUnfinished());
 
 const signer = new AnvilKeySigner(env('TEST_SUBMITTER_KEY'));
 
@@ -113,17 +107,16 @@ test('the relayer anchors and finalizes several windows', async () => {
 
 test('it resumes after a restart without a duplicate', async () => {
   const next = (await anchors.snapshot('latest'))!.nextSeq;
+  const before = signer.sent.size;
   const first = makeRelayer(signer);
-  for (let i = 0; i < 100 && !(await store.get(next)); i++) {
+  for (let i = 0; i < 100 && signer.sent.size === before; i++) {
     await first.tick();
     await sleep(100);
   }
-  await store.close(); // the process dies with an anchor in flight
-  store = await openStore();
+  // The process dies with an anchor in flight; a new one rebuilds the same call.
   await runUntil(makeRelayer(signer), finalizedUpTo(next));
-  const row = (await store.get(next))!;
-  assert.equal(row.attempt, 0);
-  const hashes = [...signer.sent.values()];
+  assert.ok([...signer.sent.keys()].every((k) => k.endsWith(':0')), 'one attempt for each anchor');
+  const hashes = [...signer.sent.values()].map((t) => t.hash);
   const receipts = await Promise.all(hashes.map((h) => provider.getTransactionReceipt(h)));
   assert.ok(receipts.every((r) => r === null || r.status === 1), 'no reverted duplicate');
 });
@@ -131,7 +124,7 @@ test('it resumes after a restart without a duplicate', async () => {
 test('the admin rotates the submitter and the sequence continues', async () => {
   const fallback = new AnvilKeySigner(env('TEST_FALLBACK_KEY'));
   // Let the old signer's anchor land first, as the runbook says.
-  await runUntil(makeRelayer(signer), async () => (await store.open()).length === 0);
+  await runUntil(makeRelayer(signer), settled(signer));
   const admin = new Contract(contract, ROXCHAIN_ANCHOR_ABI, new Wallet(env('TEST_ADMIN_KEY'), provider));
   await (await admin.getFunction('setSubmitter')(await fallback.address())).wait();
   const before = signer.sent.size;
@@ -153,7 +146,7 @@ test('rox-verify: verdicts and exit codes', async () => {
     [['block', '99999999'], 2, /^NOT_YET_ANCHORED/],
     [['chain'], 0, /^VERIFIED: genesis to block/],
     [['chain', '--from-seq', '1'], 0, /^VERIFIED: anchor 1 to block/],
-    [['anchors', '--limit', '2'], 0, /final/],
+    [['anchors', '--limit', '20'], 0, /final/],
   ];
   for (const [args, code, out] of cases) {
     const r = await cli(args);
@@ -167,7 +160,8 @@ test('rox-verify: verdicts and exit codes', async () => {
 });
 
 test('rox-verify catches a lying node, and the watcher alerts about it', async () => {
-  const ROX_RPC_URL = await lyingNode(4);
+  // Windows are a few blocks here: lie about the block that is checked, so every check reads it.
+  const ROX_RPC_URL = await lyingNode(3);
   assert.equal((await cli(['block', '3'], { ROX_RPC_URL })).code, 1);
   assert.equal((await cli(['chain'], { ROX_RPC_URL })).code, 1);
 
@@ -185,6 +179,51 @@ test('rox-verify catches a lying node, and the watcher alerts about it', async (
   watcher.kill('SIGTERM');
   assert.equal(await closed, 0, 'stops cleanly');
   assert.deepEqual(alerts.map((a) => [a.key, a.severity]), [['mismatch', 'critical']], 'one alert, not one per check');
+});
+
+test('the watcher saves its progress and continues from it after a restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rox-watcher-'));
+  const state = join(dir, 'state.json');
+  const runWatcher = async (stopWhen: (out: string) => boolean, extraEnv: Record<string, string> = {}) => {
+    const child = spawn('node', ['dist/rox-verify.mjs', 'chain', '--follow', '--interval', '1', '--state', state], {
+      env: { ...process.env, ...extraEnv },
+    });
+    let out = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (out += d));
+    for (let i = 0; i < 100 && !stopWhen(out); i++) await sleep(200);
+    const closed = new Promise((r) => child.on('close', r));
+    const stoppedAt = Date.now();
+    child.kill('SIGTERM');
+    assert.equal(await closed, 0, 'stops cleanly');
+    assert.ok(Date.now() - stoppedAt < 5_000, `took ${Date.now() - stoppedAt} ms to stop`);
+    return out;
+  };
+  const first = await runWatcher(() => existsSync(state));
+  assert.match(first, /VERIFIED: genesis to block/);
+  const saved = JSON.parse(readFileSync(state, 'utf8'));
+  assert.equal(saved.contract.toLowerCase(), contract.toLowerCase());
+  assert.ok(saved.fullCheckAt, 'the first pass from genesis counts as a full check');
+
+  // Nothing new may be final yet, so either answer is right; what matters is where it starts.
+  const resumed = new RegExp(`(VERIFIED: anchor ${BigInt(saved.anchor.seq) + 1n} to block|NOT_YET_ANCHORED: no final anchor from anchor ${BigInt(saved.anchor.seq) + 1n} on)`);
+  const second = await runWatcher((out) => resumed.test(out));
+  assert.match(second, new RegExp(`continuing after anchor ${saved.anchor.seq} `));
+  assert.match(second, resumed, 'starts after the saved anchor, not at genesis');
+  assert.doesNotMatch(second, /genesis to block/);
+
+  // A full check from genesis is due, and a slow node keeps it running: SIGTERM must still stop it at once.
+  writeFileSync(state, JSON.stringify({ ...JSON.parse(readFileSync(state, 'utf8')), fullCheckAt: '2000-01-01T00:00:00.000Z' }));
+  const slowNode = await serve(async (req, res) => {
+    const body = await bodyOf(req);
+    await sleep(300);
+    const upstream = await fetch(env('ROX_RPC_URL'), { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    res.end(await upstream.text());
+  });
+  const third = await runWatcher((out) => out.includes('starting the periodic full check'), { ROX_RPC_URL: slowNode });
+  assert.match(third, /starting the periodic full check/);
+  assert.doesNotMatch(third, /full check from genesis passed/, 'it was still running when stopped');
+  rmSync(dir, { recursive: true });
 });
 
 test('relayer dry run prints the next anchor and refuses to submit', async () => {
@@ -213,13 +252,13 @@ test('relayer dry run prints the next anchor and refuses to submit', async () =>
 // Last: it spoils the contract the other tests use. Follows "Replace the contract" in docs/guide.md.
 test('after a false anchor: the relayer halts, and a replacement contract takes over', async () => {
   const thief = new AnvilKeySigner(env('TEST_FALLBACK_KEY')); // the submitter since the rotation test
-  await runUntil(makeRelayer(thief), async () => (await store.open()).length === 0);
+  await runUntil(makeRelayer(thief), settled(thief));
   const good = (await anchors.snapshot('latest'))!;
   const blockNumber = good.lastBlockNumber + 1n;
   const callData = encodeAnchorCall({
     seq: good.nextSeq, blockNumber, blockHash: '0x' + '66'.repeat(32),
   });
-  await provider.waitForTransaction((await thief.submit({ to: contract, callData, idempotencyKey: 'thief' })).submissionId);
+  await provider.waitForTransaction((await thief.submit({ to: contract, callData, idempotencyKey: 'thief' })).id);
 
   const honest = makeRelayer(thief);
   for (let i = 0; i < 60 && !honest.state.halted; i++) {
@@ -246,23 +285,17 @@ test('after a false anchor: the relayer halts, and a replacement contract takes 
   );
   await deployed.waitForDeployment();
   const replacement = await deployed.getAddress();
-  // 4. Anchor again from block 0, with the same database.
-  const newStore = await PgStore.open(env('TEST_DATABASE_URL'), `84532:${replacement.toLowerCase()}`, (e) => {
-    throw e;
+  // 4. Anchor again from block 0. The keys name the contract, so they do not clash with the old ones.
+  // Longer epochs, so that catching up takes a few anchors instead of a hundred.
+  const newAnchors = new AnchorReader(new JsonRpc(env('BASE_RPC_URL')), replacement);
+  const relayer = new Relayer({
+    rox, anchors: newAnchors, signer, alerter: new Alerter('integration'),
+    settings: { ...settings, contract: replacement, epochSeconds: 30 },
   });
-  try {
-    const relayer = new Relayer({
-      rox, anchors: new AnchorReader(new JsonRpc(env('BASE_RPC_URL')), replacement), store: newStore, signer,
-      alerter: new Alerter('integration'),
-      settings: {
-        baseChainId: 84532n, contract: replacement, intervalMs: 3000, safetyMargin: 2n, maxWindow: 1000n,
-        stuckAfterMs: 60_000, lagAfterMs: 120_000, validators,
-      },
-    });
-    await runUntil(relayer, async () => (await newStore.get(0n))?.status === 'FINALIZED');
-  } finally {
-    await newStore.close();
-  }
+  await runUntil(relayer, async () => {
+    const final = await newAnchors.snapshot('finalized');
+    return !!final?.hasAnchor && final.lastBlockNumber >= blockNumber;
+  }, 400);
   const again = await cli(['range', '0', String(blockNumber)], { ANCHOR_CONTRACT: replacement });
   assert.equal(again.code, 0, again.out + again.err);
   assert.equal((await cli(['chain'], { ANCHOR_CONTRACT: replacement })).code, 0);

@@ -5,7 +5,6 @@
   "type": "module",
   "description": "Anchors RoxChain block hashes on Base through a pluggable signer.",
   "dependencies": {
-    "@roxchain-anchor/core": "0.1.0",
-    "pg": "^8.23.1"
+    "@roxchain-anchor/core": "0.1.0"
   }
 }

@@ -1,32 +1,18 @@
 # Production stack. Settings come from .env (see .env.example and docs/guide.md).
-#   docker compose up -d                  relayer and its database
+#   docker compose up -d                  the relayer
 #   docker compose up -d watcher api      the parts anyone can run, ideally on another machine
 services:
-  db:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: anchor
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
-    volumes:
-      - db:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "anchor"]
-      interval: 5s
-      retries: 20
-
   relayer: # exactly one: custody deletes an API key that two programs use
     build: { context: ., target: relayer }
     restart: unless-stopped
-    depends_on:
-      db: { condition: service_healthy }
     env_file: .env
     environment:
-      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-}@db:5432/anchor
       HTTP_HOST: 0.0.0.0
       HTTP_PORT: 9464
     ports:
       - "127.0.0.1:9464:9464"
+    volumes:
+      - relayer:/var/lib/roxchain-anchor # the lease that keeps a second relayer from starting
 
   watcher:
     profiles: [public]
@@ -37,6 +23,8 @@ services:
       BASE_RPC_URL: ${BASE_RPC_URL:-}
       ANCHOR_CONTRACT: ${ANCHOR_CONTRACT:-}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    volumes:
+      - watcher:/var/lib/rox-verify # where it continues from after a restart
 
   api: # no TLS or rate limit of its own: put a reverse proxy in front
     profiles: [public]
@@ -51,4 +39,5 @@ services:
       - "127.0.0.1:8080:8080"
 
 volumes:
-  db:
+  relayer:
+  watcher:

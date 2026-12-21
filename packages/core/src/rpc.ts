@@ -113,7 +113,8 @@ export class JsonRpc {
       });
       text = await res.text();
     } catch (e) {
-      const cause = (e as Error).name === "TimeoutError" ? "timed out" : "failed";
+      const cause =
+        (e as Error).name === "TimeoutError" ? "timed out" : "failed";
       throw new RpcTransportError(`RPC request to ${this.host} ${cause}`, true);
     }
     if (!res.ok) {
@@ -126,7 +127,10 @@ export class JsonRpc {
     try {
       parsed = JSON.parse(text);
     } catch {
-      throw new RpcTransportError(`RPC ${this.host} did not return JSON`, false);
+      throw new RpcTransportError(
+        `RPC ${this.host} did not return JSON`,
+        false,
+      );
     }
     // A node may reject a whole batch with one error object instead of an array.
     if (!Array.isArray(parsed)) {

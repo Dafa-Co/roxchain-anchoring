@@ -18,7 +18,6 @@ import { Alerter, AnchorReader, JsonRpc } from '../packages/core/src/index.ts';
 import type { AlertSeverity } from '../packages/core/src/index.ts';
 import { parseValidators } from '../packages/relayer/src/config.ts';
 import { Relayer } from '../packages/relayer/src/relayer.ts';
-import { MemoryStore } from '../packages/relayer/test/support/stubs.ts';
 import { AnvilKeySigner } from './support/anvil-signer.ts';
 
 const env = (name: string): string => {
@@ -89,9 +88,9 @@ test('anchors keep coming on time, without false alerts; both alert when anchori
       }
     })(env('TEST_SUBMITTER_KEY'), base);
     const relayer = new Relayer({
-      rox, anchors, store: new MemoryStore(), alerter, signer,
+      rox, anchors, alerter, signer,
       settings: {
-        baseChainId: 84532n, contract, intervalMs: INTERVAL_MS, safetyMargin: 1n, maxWindow: 1000n,
+        baseChainId: 84532n, contract, epochSeconds: INTERVAL_MS / 1000, safetyMargin: 0n, maxWindow: 1000n,
         stuckAfterMs: 60_000, lagAfterMs: LAG_AFTER_MS, validators: parseValidators(env('ROX_VALIDATORS')),
       },
     });

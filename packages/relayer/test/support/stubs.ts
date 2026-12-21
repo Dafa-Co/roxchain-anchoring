@@ -1,37 +1,13 @@
 import { roxChainAnchorInterface } from '../../../core/src/index.ts';
 import { FakeAnchors, SUBMITTER } from '../../../core/test/support/fakes.ts';
-import type { AnchorSigner, SubmissionStatus } from '../../src/signer.ts';
-import type { AnchorPatch, AnchorRow, AnchorStore, NewAnchor } from '../../src/store.ts';
-
-export class MemoryStore implements AnchorStore {
-  rows = new Map<bigint, AnchorRow>();
-  async insert(a: NewAnchor) {
-    if (this.rows.has(a.seq)) throw new Error('duplicate seq');
-    this.rows.set(a.seq, {
-      ...a, status: 'PREPARED', attempt: 0, submissionId: null, txHash: null, lastError: null,
-      notBefore: null, submittedAt: null, finalizedAt: null,
-    });
-  }
-  async update(seq: bigint, patch: AnchorPatch) {
-    const row = this.rows.get(seq);
-    if (!row) throw new Error('not stored');
-    this.rows.set(seq, { ...row, ...patch });
-  }
-  async get(seq: bigint) {
-    return this.rows.get(seq) ?? null;
-  }
-  async latest() {
-    return [...this.rows.values()].sort((a, b) => Number(b.seq - a.seq))[0] ?? null;
-  }
-  async open() {
-    return [...this.rows.values()].filter((r) => r.status !== 'FINALIZED').sort((a, b) => Number(a.seq - b.seq));
-  }
-}
+import { IdempotencyConflict } from '../../src/signer.ts';
+import type { AnchorSigner, Submission, SubmissionStatus } from '../../src/signer.ts';
 
 /**
- * Scripted signer for state-machine tests. It only follows the AnchorSigner
- * contract; it is NOT a model of RoxCustody, whose behaviour is tested against
- * the real service.
+ * Scripted signer for state-machine tests. It follows the AnchorSigner contract,
+ * which was read from RoxCustody's source: a known key with the same call returns
+ * the existing submission, with another call it is refused. It is NOT a model of
+ * RoxCustody, whose behaviour is tested against the real service.
  */
 export class ScriptedSigner implements AnchorSigner {
   submissions: { id: string; key: string; callData: string; status: SubmissionStatus }[] = [];
@@ -44,21 +20,21 @@ export class ScriptedSigner implements AnchorSigner {
     this.anchors = anchors;
   }
 
-  async submit(req: { to: string; callData: string; idempotencyKey: string }) {
+  async submit(req: { to: string; callData: string; idempotencyKey: string }): Promise<Submission> {
     const crash = this.crash;
     this.crash = null;
     if (crash === 'before') throw new Error('signer unreachable');
     let s = this.submissions.find((x) => x.key === req.idempotencyKey);
-    if (s && s.callData !== req.callData) throw new Error('409 idempotency conflict');
+    if (s && s.callData !== req.callData) throw new IdempotencyConflict('409 idempotency key does not match');
     if (!s) {
       s = { id: `sub-${this.submissions.length}`, key: req.idempotencyKey, callData: req.callData, status: { state: 'pending' } };
       this.submissions.push(s);
     }
     if (crash === 'after') throw new Error('timeout after accepting');
-    return { submissionId: s.id };
+    return { id: s.id, status: s.status };
   }
-  async getStatus(id: string) {
-    return this.submissions.find((s) => s.id === id)!.status;
+  async hasUnfinished() {
+    return this.submissions.some((s) => !['mined', 'failed'].includes(s.status.state));
   }
   async address() {
     return this.who;

@@ -5,3 +5,5 @@ export type {
   Status,
   VerifyContext,
 } from "./verify.ts";
+export { Watcher, loadState, saveState } from "./watch.ts";
+export type { WatchState, WatcherOptions } from "./watch.ts";

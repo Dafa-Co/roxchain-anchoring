@@ -36,14 +36,20 @@ export interface WalkOptions {
   expectedParentHash?: string | undefined;
   /** Headers per request. */
   batchSize?: number | undefined;
+  /**
+   * Requests in flight at once (default 1). More hides the node's latency on
+   * long walks; blocks are still hashed and linked strictly in order.
+   */
+  fetchAhead?: number | undefined;
 }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /**
  * Stream blocks [from, to], yielding each only once its hash has been
- * recomputed (SPEC §3) and linked to the one before. Memory use does not grow
- * with the range. Throws {@link ChainMismatchError} at the first bad block.
+ * recomputed (SPEC §3) and linked to the one before. Memory use is bounded by
+ * batchSize × fetchAhead, not by the range. Throws {@link ChainMismatchError}
+ * at the first bad block, and a failed request's error once its turn comes.
  */
 export async function* walkHeaders(
   source: HeaderSource,
@@ -52,19 +58,29 @@ export async function* walkHeaders(
   opts: WalkOptions = {},
 ): AsyncGenerator<BlockRef> {
   const size = BigInt(opts.batchSize ?? 100);
+  const ahead = opts.fetchAhead ?? 1;
   if (size < 1n) throw new RangeError('batchSize must be at least 1');
-  const fetchBatch = (start: bigint) => {
-    const end = start + size - 1n < to ? start + size - 1n : to;
-    const p = source.headers(start, end);
-    p.catch(() => {}); // handled when awaited; avoids an unhandled rejection if we stop early
-    return p;
+  if (!Number.isSafeInteger(ahead) || ahead < 1) throw new RangeError('fetchAhead must be a whole number of at least 1');
+
+  // Batches requested but not yet hashed, oldest first.
+  const queue: { start: bigint; headers: Promise<RpcBlockHeader[]> }[] = [];
+  let next = from;
+  const fill = () => {
+    while (queue.length < ahead && next <= to) {
+      const end = next + size - 1n < to ? next + size - 1n : to;
+      const headers = source.headers(next, end);
+      headers.catch(() => {}); // handled when awaited; avoids an unhandled rejection if we stop early
+      queue.push({ start: next, headers });
+      next = end + 1n;
+    }
   };
 
   let parent = opts.expectedParentHash;
-  let pending = from <= to ? fetchBatch(from) : undefined;
-  for (let start = from; start <= to; start += size) {
-    const headers = await pending!;
-    if (start + size <= to) pending = fetchBatch(start + size); // fetch ahead while hashing
+  fill();
+  while (queue.length) {
+    const { start, headers: pending } = queue.shift()!;
+    const headers = await pending;
+    fill(); // keep the node busy while this batch is hashed
     const expectedCount = start + size - 1n < to ? size : to - start + 1n;
     if (BigInt(headers.length) !== expectedCount) {
       throw new Error(`expected ${expectedCount} headers from block ${start}, got ${headers.length}`);

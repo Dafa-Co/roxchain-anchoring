@@ -14,8 +14,10 @@ RUN npm run build
 
 FROM node:24-alpine AS relayer
 COPY --from=build /src/dist/relayer.mjs /app/relayer.mjs
+# The single-instance lease; mount a volume here (docker-compose.yml does).
+RUN mkdir -p /var/lib/roxchain-anchor && chown node:node /var/lib/roxchain-anchor
 USER node
-ENV HTTP_HOST=0.0.0.0
+ENV HTTP_HOST=0.0.0.0 LOCK_FILE=/var/lib/roxchain-anchor/relayer.lock
 EXPOSE 9464
 ENTRYPOINT ["node", "/app/relayer.mjs"]
 
@@ -28,6 +30,8 @@ ENTRYPOINT ["node", "/app/verify-api.mjs"]
 
 FROM node:24-alpine AS watcher
 COPY --from=build /src/dist/rox-verify.mjs /app/rox-verify.mjs
+# Progress survives restarts when a volume is mounted here (docker-compose.yml does).
+RUN mkdir -p /var/lib/rox-verify && chown node:node /var/lib/rox-verify
 USER node
 ENTRYPOINT ["node", "/app/rox-verify.mjs"]
-CMD ["chain", "--follow"]
+CMD ["chain", "--follow", "--state", "/var/lib/rox-verify/state.json"]

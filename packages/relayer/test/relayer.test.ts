@@ -1,8 +1,6 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { SigningKey, id, keccak256 } from 'ethers';
-import { Pool } from 'pg';
 import { Alerter, computeQbftBlockHash } from '../../core/src/index.ts';
 import type { AlertSeverity, ValidatorSet } from '../../core/src/index.ts';
 import { FakeAnchors, FakeRox, VALIDATORS, addressesOf, nameValidators, seal } from '../../core/test/support/fakes.ts';
@@ -11,17 +9,14 @@ import { loadConfig, parseValidators } from '../src/config.ts';
 import { mapCustodyStatus } from '../src/custody-signer.ts';
 import { renderMetrics } from '../src/http.ts';
 import { Relayer, checkSetup } from '../src/relayer.ts';
-import { PgStore } from '../src/store.ts';
-import type { AnchorStore } from '../src/store.ts';
-import { MemoryStore, ScriptedSigner } from './support/stubs.ts';
+import type { RelayerSettings } from '../src/relayer.ts';
+import { ScriptedSigner } from './support/stubs.ts';
 
 console.log = () => {};
 console.error = () => {};
 
 const MIN = 60_000;
-const databaseUrl = process.env.TEST_DATABASE_URL;
-const opened: PgStore[] = [];
-after(async () => void (await Promise.all(opened.map((s) => s.close()))));
+const KEY = `roxchain-anchor:84532:0x${'c0'.repeat(20)}`;
 
 class RecordingAlerter extends Alerter {
   raised: { key: string; severity: AlertSeverity }[] = [];
@@ -31,444 +26,474 @@ class RecordingAlerter extends Alerter {
   has = (prefix: string) => this.raised.some((r) => r.key.startsWith(prefix));
 }
 
-async function setup(store: AnchorStore, opts: { blocks?: number; maxWindow?: bigint; validators?: ValidatorSet[] } = {}) {
+/**
+ * Blocks one second apart from block 1 (genesis is at time 0), 10-second epochs:
+ * genesis is anchored already, the next windows are 1-9, 10-19, 20-29 ...
+ * Each is known once the first block of the next epoch exists.
+ */
+function setup(opts: { blocks?: number; validators?: ValidatorSet[]; settings?: Partial<RelayerSettings> } = {}) {
   const rox = new FakeRox(opts.blocks ?? 13);
   const anchors = new FakeAnchors(rox.blocks[0]!.hash);
+  anchors.anchorTo(rox, 0);
   const signer = new ScriptedSigner(anchors);
   const alerter = new RecordingAlerter('test');
   const clock = { t: Date.UTC(2026, 0, 1) };
-  const start = () =>
-    new Relayer({
-      rox, anchors, store, signer, alerter,
-      now: () => clock.t,
-      settings: {
-        baseChainId: 84532n, contract: '0x' + 'c0'.repeat(20), intervalMs: 10 * MIN, safetyMargin: 2n,
-        maxWindow: opts.maxWindow ?? 1000n, stuckAfterMs: 15 * MIN, lagAfterMs: 60 * MIN, headerBatchSize: 4,
-        validators: opts.validators ?? [{ from: 0n, validators: VALIDATORS }],
-      },
-    });
-  return { rox, anchors, signer, alerter, clock, store, start };
+  const settings: RelayerSettings = {
+    baseChainId: 84532n, contract: '0x' + 'c0'.repeat(20), epochSeconds: 10, safetyMargin: 0n,
+    maxWindow: 1000n, stuckAfterMs: 15 * MIN, lagAfterMs: 60 * MIN, headerBatchSize: 4,
+    validators: opts.validators ?? [{ from: 0n, validators: VALIDATORS }],
+    ...opts.settings,
+  };
+  const start = (changes: Partial<RelayerSettings> = {}) =>
+    new Relayer({ rox, anchors, signer, alerter, now: () => clock.t, settings: { ...settings, ...changes } });
+  const tips = () => anchors.list.slice(1).map((a) => a.blockNumber);
+  return { rox, anchors, signer, alerter, clock, start, tips };
 }
 
-const backends: [string, () => Promise<AnchorStore>][] = [['memory', async () => new MemoryStore()]];
-if (databaseUrl) {
-  backends.push(['postgres', async () => {
-    const s = await PgStore.open(databaseUrl, `test:${randomUUID()}`, () => {});
-    opened.push(s);
-    return s;
-  }]);
-}
-
-for (const [name, makeStore] of backends) {
-  const t = (title: string, fn: (store: AnchorStore) => Promise<void>) => test(`[${name}] ${title}`, async () => fn(await makeStore()));
-
-  t('PREPARED → SUBMITTED → INCLUDED → FINALIZED, then the next window', async (store) => {
-    const { anchors, signer, clock, rox, start } = await setup(store);
-    const r = start();
-    await r.tick();
-    let row = (await store.get(0n))!;
-    assert.deepEqual([row.status, row.blockNumber, row.attempt], ['SUBMITTED', 10n, 0]);
-    assert.equal(signer.submissions[0]!.key, `roxchain-anchor:84532:0x${'c0'.repeat(20)}:0:0`);
-
-    signer.mine();
-    await r.tick();
-    row = (await store.get(0n))!;
-    assert.equal(row.status, 'INCLUDED');
-    assert.equal(await store.get(1n), null, 'not due yet');
-
-    anchors.finalCount = 1;
-    await r.tick();
-    assert.equal((await store.get(0n))!.status, 'FINALIZED');
-
-    rox.grow(5);
-    clock.t += 10 * MIN;
-    await r.tick();
-    signer.mine();
-    anchors.finalCount = 2;
-    await r.tick();
-    row = (await store.get(1n))!;
-    assert.deepEqual([row.status, row.blockNumber], ['FINALIZED', 15n]);
-    assert.equal(r.state.halted, null);
-    assert.equal(r.state.finalizedBlock, 15n);
+const sent = (signer: ScriptedSigner) =>
+  signer.submissions.map((s) => {
+    const n = BigInt('0x' + s.callData.slice(74, 138));
+    return `${s.key.slice(KEY.length + 1)} block ${n}`;
   });
 
-  t('only one anchor is in flight', async (store) => {
-    const { signer, clock, rox, start } = await setup(store);
-    const r = start();
-    await r.tick();
-    rox.grow(50);
-    clock.t += 60 * MIN;
-    await r.tick();
-    await r.tick();
-    assert.equal(signer.submissions.length, 1);
-    assert.equal(await store.get(1n), null);
-  });
+test('anchors epoch by epoch: submitted, landed, final, then the next window', async () => {
+  const { anchors, signer, rox, start, tips } = setup();
+  const r = start();
+  await r.tick();
+  assert.deepEqual(sent(signer), ['1:0 block 9']);
+  assert.equal(signer.submissions[0]!.key, `${KEY}:1:0`);
 
-  t('catch-up ignores the interval and respects MAX_WINDOW', async (store) => {
-    const { signer, start, anchors } = await setup(store, { blocks: 40, maxWindow: 10n });
-    const r = start();
-    for (let i = 0; i < 6; i++) {
+  signer.mine();
+  anchors.finalCount = 2;
+  await r.tick();
+  assert.equal(signer.submissions.length, 1, 'blocks 10-19 are not over until block 20 exists');
+  assert.equal(r.state.finalizedBlock, 9n);
+
+  rox.grow(8); // up to block 20
+  await r.tick();
+  signer.mine();
+  await r.tick();
+  assert.deepEqual(tips(), [9n, 19n]);
+  assert.equal(r.state.halted, null);
+});
+
+test('planWindow: the end of the epoch, whatever the head', async () => {
+  const rox = new FakeRox(1);
+  rox.grow(40); // blocks 1-40, a second apart
+  const plan = (head: bigint, lastAnchored: bigint | null, more: { maxWindow?: bigint; safetyMargin?: bigint; epochSeconds?: number } = {}) =>
+    planWindow(rox, { head, lastAnchored, maxWindow: 1000n, safetyMargin: 0n, epochSeconds: 10, ...more });
+  assert.deepEqual(await plan(0n, null), null, 'genesis epoch not over');
+  assert.deepEqual(await plan(1n, null), { from: 0n, tip: 0n }, 'genesis is alone in its epoch');
+  assert.equal(await plan(9n, 0n), null, 'block 10 does not exist yet');
+  for (const head of [10n, 11n, 25n, 40n]) assert.deepEqual(await plan(head, 0n), { from: 1n, tip: 9n }, `head ${head}`);
+  assert.deepEqual(await plan(40n, 9n), { from: 10n, tip: 19n });
+  assert.equal(await plan(10n, 0n, { safetyMargin: 1n }), null, 'block 10 must be a margin behind the head');
+  assert.deepEqual(await plan(11n, 0n, { safetyMargin: 1n }), { from: 1n, tip: 9n });
+  assert.deepEqual(await plan(40n, 0n, { maxWindow: 4n }), { from: 1n, tip: 4n }, 'MAX_WINDOW cuts first');
+  assert.deepEqual(await plan(40n, 4n, { maxWindow: 4n }), { from: 5n, tip: 8n });
+  assert.deepEqual(await plan(40n, 8n, { maxWindow: 4n }), { from: 9n, tip: 9n }, 'then the epoch ends');
+  assert.deepEqual(await plan(6n, 4n, { maxWindow: 2n }), { from: 5n, tip: 6n }, 'the cut needs no later block');
+  assert.equal(await plan(0n, 0n), null, 'nothing new');
+});
+
+test('planWindow: an idle chain, a block a minute, 10-minute epochs', async () => {
+  const rox = new FakeRox(2); // genesis and block 1 at 1_700_000_001
+  rox.grow(30, 60);
+  // Block 1 is 201 s into its epoch: blocks 1-7 end that one, then 10 blocks per epoch.
+  const p = (last: bigint) => planWindow(rox, { head: 31n, lastAnchored: last, maxWindow: 1000n, safetyMargin: 0n, epochSeconds: 600 });
+  assert.deepEqual(await p(0n), { from: 1n, tip: 7n });
+  assert.deepEqual(await p(7n), { from: 8n, tip: 17n });
+  assert.deepEqual(await p(17n), { from: 18n, tip: 27n });
+  assert.equal(await p(27n), null, 'block 38 does not exist yet');
+});
+
+test('only one anchor is in flight', async () => {
+  const { signer, rox, start } = setup();
+  const r = start();
+  await r.tick();
+  rox.grow(50);
+  await r.tick();
+  await r.tick();
+  assert.deepEqual(sent(signer), ['1:0 block 9']);
+});
+
+test('catching up: past epochs one after another, cut at MAX_WINDOW', async () => {
+  for (const [maxWindow, expected] of [[1000n, [9n, 19n, 29n]], [4n, [4n, 8n, 9n, 13n, 17n, 19n]]] as const) {
+    const { signer, start, tips } = setup({ blocks: 31 });
+    const r = start({ maxWindow });
+    for (let i = 0; i < 12; i++) {
       await r.tick();
-      if (signer.submissions.at(-1)!.status.state === 'pending') signer.mine();
+      if (signer.submissions.at(-1)?.status.state === 'pending') signer.mine();
     }
-    // 0-9, 10-19, 20-29 right away; 30-37 fits in one window, so it waits for the interval.
-    assert.deepEqual(anchors.list.map((a) => a.blockNumber), [9n, 19n, 29n]);
-  });
+    assert.deepEqual(tips().slice(0, expected.length), [...expected]);
+    assert.ok(tips().at(-1)! <= 29n, 'blocks 30 on wait for block 40');
+  }
+});
 
-  t('crash after submit: a restart resends the same key and call, no duplicate', async (store) => {
-    const { signer, rox, start } = await setup(store);
-    signer.crash = 'after';
+test('restart with an anchor in flight: the same key and call, no second submission', async () => {
+  for (const crash of [null, 'after'] as const) {
+    const { signer, rox, start } = setup();
+    signer.crash = crash;
     await start().tick();
-    assert.equal((await store.get(0n))!.status, 'PREPARED');
-    rox.grow(20); // the chain moved on, the stored call must not
+    rox.grow(20); // the chain moved on: the window must not
     const r = start();
     await r.tick();
-    const row = (await store.get(0n))!;
-    assert.deepEqual([row.status, row.blockNumber, row.attempt], ['SUBMITTED', 10n, 0]);
-    assert.equal(signer.submissions.length, 1);
-  });
-
-  t('crash after submit, and it landed before the restart', async (store) => {
-    const { signer, start } = await setup(store);
-    signer.crash = 'after';
-    await start().tick();
-    signer.mine();
-    const r = start();
     await r.tick();
-    assert.equal((await store.get(0n))!.status, 'INCLUDED');
-    assert.equal(signer.submissions.length, 1);
+    assert.deepEqual(sent(signer), ['1:0 block 9'], `crash ${crash}`);
     assert.equal(r.state.halted, null);
-  });
+  }
+});
 
-  t('signer unreachable: retried with the same attempt, alert after three failures', async (store) => {
-    const { signer, start, alerter } = await setup(store);
-    const r = start();
-    for (let i = 0; i < 3; i++) {
-      signer.crash = 'before';
-      await r.tick();
-    }
-    assert.ok(alerter.has('errors'));
-    await r.tick();
-    assert.equal((await store.get(0n))!.attempt, 0);
-    assert.equal(signer.submissions.length, 1);
-    assert.equal(r.state.consecutiveErrors, 0);
-  });
+test('landed before the restart: the next window follows', async () => {
+  const { signer, rox, start, tips } = setup({ blocks: 21 });
+  await start().tick();
+  signer.mine();
+  rox.grow(2);
+  await start().tick();
+  assert.deepEqual(tips(), [9n]);
+  assert.deepEqual(sent(signer), ['1:0 block 9', '2:0 block 19']);
+});
 
-  t('final failure: new key after a back-off, same call data', async (store) => {
-    const { signer, start, alerter, clock } = await setup(store);
-    const r = start();
+test('signer unreachable: alert after three failures, then the same key', async () => {
+  const { signer, start, alerter } = setup();
+  const r = start();
+  for (let i = 0; i < 3; i++) {
+    signer.crash = 'before';
     await r.tick();
-    signer.submissions[0]!.status = { state: 'failed', detail: 'INSUFFICIENTGASFEES' };
-    await r.tick();
-    let row = (await store.get(0n))!;
-    assert.deepEqual([row.status, row.attempt, row.lastError], ['PREPARED', 1, 'INSUFFICIENTGASFEES']);
-    assert.ok(alerter.has('failed:0:0'));
-    await r.tick();
-    assert.equal(signer.submissions.length, 1, 'waits for the back-off');
-    clock.t += MIN;
-    await r.tick();
-    row = (await store.get(0n))!;
-    assert.equal(row.status, 'SUBMITTED');
-    assert.match(signer.submissions[1]!.key, /:0:1$/);
-    assert.equal(signer.submissions[1]!.callData, signer.submissions[0]!.callData);
-  });
+  }
+  assert.ok(alerter.has('errors'));
+  await r.tick();
+  assert.deepEqual(sent(signer), ['1:0 block 9']);
+  assert.equal(r.state.consecutiveErrors, 0);
+});
 
-  t('the signer reports failure but the anchor did land: no new attempt', async (store) => {
-    const { signer, start } = await setup(store);
-    const r = start();
-    await r.tick();
-    signer.mine();
-    signer.submissions[0]!.status = { state: 'failed' };
-    await r.tick();
-    const row = (await store.get(0n))!;
-    assert.deepEqual([row.status, row.attempt], ['INCLUDED', 0]);
-  });
+test('final failure: the next key after a back-off, same call data', async () => {
+  const { signer, start, alerter, clock } = setup();
+  const r = start();
+  await r.tick();
+  signer.submissions[0]!.status = { state: 'failed', detail: 'INSUFFICIENTGASFEES' };
+  await r.tick();
+  assert.ok(alerter.has('failed:1:0'));
+  clock.t += 29_000;
+  await r.tick();
+  assert.equal(signer.submissions.length, 1, 'waits for the back-off');
+  clock.t += 1_000;
+  await r.tick();
+  assert.deepEqual(sent(signer), ['1:0 block 9', '1:1 block 9']);
+  assert.equal(signer.submissions[1]!.callData, signer.submissions[0]!.callData);
 
-  t('"mined" from the signer is not believed until Base shows it', async (store) => {
-    const { signer, start, clock, alerter } = await setup(store);
-    const r = start();
-    await r.tick();
-    signer.submissions[0]!.status = { state: 'mined', txHash: '0xabc' };
-    await r.tick();
-    const row = (await store.get(0n))!;
-    assert.deepEqual([row.status, row.txHash], ['SUBMITTED', '0xabc']);
-    clock.t += 16 * MIN;
-    await r.tick();
-    assert.ok(alerter.has('stuck:0'));
-  });
+  signer.submissions[1]!.status = { state: 'failed' };
+  await r.tick();
+  clock.t += 59_000;
+  await r.tick();
+  assert.equal(signer.submissions.length, 2, 'the back-off doubles');
+  clock.t += 1_000;
+  await r.tick();
+  assert.equal(signer.submissions.length, 3);
+});
 
-  t('a signer that cannot report a status does not hide a late anchor', async (store) => {
-    const { signer, start, clock, alerter } = await setup(store);
-    const r = start();
-    await r.tick();
-    signer.getStatus = async () => {
-      throw new Error('timed out');
-    };
-    clock.t += 16 * MIN;
-    await r.tick();
-    assert.ok(alerter.has('stuck:0'));
-    assert.equal((await store.get(0n))!.status, 'SUBMITTED');
-    assert.equal(signer.submissions.length, 1);
-  });
+test('failures found after a restart: one short wait, then past them to a new key', async () => {
+  const { signer, start, clock, alerter } = setup();
+  await start().tick();
+  signer.submissions[0]!.status = { state: 'failed' };
+  signer.submissions.push({ ...signer.submissions[0]!, id: 'sub-1', key: `${KEY}:1:1` });
+  const r = start();
+  await r.tick();
+  assert.equal(signer.submissions.length, 2, 'not straight after a start');
+  clock.t += 30_000;
+  await r.tick();
+  assert.deepEqual(sent(signer), ['1:0 block 9', '1:1 block 9', '1:2 block 9']);
+  assert.ok(!alerter.has('failed:'), 'old failures are logged, not alerted again');
+});
 
-  t('unknown signer status: hold and alert, never resubmit', async (store) => {
-    const { signer, start, clock, alerter } = await setup(store);
-    const r = start();
-    await r.tick();
-    signer.submissions[0]!.status = { state: 'unknown', detail: 'COMPLIANCE_RULE' };
-    clock.t += 60 * MIN;
-    await r.tick();
-    assert.ok(alerter.has('unknown:0'));
-    assert.equal(signer.submissions.length, 1);
-  });
+test('the signer reports failure but the anchor did land: no new attempt', async () => {
+  const { signer, start, clock } = setup();
+  const r = start();
+  await r.tick();
+  signer.mine();
+  signer.submissions[0]!.status = { state: 'failed' };
+  clock.t += 60 * MIN;
+  await r.tick();
+  assert.equal(signer.submissions.length, 1);
+});
 
-  t('Base reorg before finality: followed up again, lands again', async (store) => {
-    const { signer, start, anchors } = await setup(store);
-    const r = start();
-    await r.tick();
-    signer.mine();
-    await r.tick();
-    const landed = anchors.list.pop()!;
-    await r.tick();
-    assert.equal((await store.get(0n))!.status, 'SUBMITTED');
-    anchors.list.push(landed);
-    anchors.finalCount = 1;
-    await r.tick();
-    assert.equal((await store.get(0n))!.status, 'FINALIZED');
-  });
+test('"mined" from the signer is not believed until Base shows it', async () => {
+  const { signer, start, clock, alerter } = setup();
+  const r = start();
+  await r.tick();
+  signer.submissions[0]!.status = { state: 'mined', txHash: '0xabc' };
+  await r.tick();
+  assert.equal(r.state.nextSeq, 1n);
+  clock.t += 16 * MIN;
+  await r.tick();
+  assert.ok(alerter.has('stuck:1'));
+});
 
-  t('one bad read: alert, read again, then anchor normally', async (store) => {
-    const { signer, start, alerter, rox } = await setup(store);
+test('unknown signer status: hold and alert, never a new key', async () => {
+  const { signer, start, clock, alerter } = setup();
+  const r = start();
+  await r.tick();
+  signer.submissions[0]!.status = { state: 'unknown', detail: 'COMPLIANCE_RULE' };
+  clock.t += 60 * MIN;
+  await r.tick();
+  assert.ok(alerter.has('unknown:1'));
+  assert.equal(signer.submissions.length, 1);
+});
+
+test('Base reorg before finality: followed up again with the same key', async () => {
+  const { signer, start, anchors, alerter, clock } = setup();
+  const r = start();
+  await r.tick();
+  signer.mine();
+  await r.tick();
+  const landed = anchors.list.pop()!;
+  await r.tick();
+  assert.deepEqual(sent(signer), ['1:0 block 9'], 'the signer says mined: no new attempt');
+  clock.t += 16 * MIN;
+  await r.tick();
+  assert.ok(alerter.has('stuck:1'));
+  anchors.list.push(landed);
+  anchors.finalCount = 2;
+  await r.tick();
+  assert.equal(r.state.finalizedBlock, 9n);
+});
+
+test('settings changed with an anchor in flight: wait for it, then the next key', async () => {
+  const { signer, start, clock, alerter } = setup();
+  await start().tick();
+  const r = start({ epochSeconds: 5 }); // the window would now end at block 4
+  await r.tick();
+  assert.equal(signer.submissions.length, 1, 'the old call may still land');
+  clock.t += 16 * MIN;
+  await r.tick();
+  assert.ok(alerter.has('conflict:1'));
+
+  signer.submissions[0]!.status = { state: 'failed' };
+  await r.tick();
+  assert.deepEqual(sent(signer), ['1:0 block 9', '1:1 block 4']);
+
+  // And if the old call lands instead, the new one is never sent.
+  const other = setup();
+  await other.start().tick();
+  other.signer.mine();
+  const after = other.start({ epochSeconds: 5 });
+  await after.tick();
+  assert.deepEqual(other.tips(), [9n]);
+  assert.equal(other.signer.submissions.length, 1);
+});
+
+test('one bad read: alert, read again, then anchor normally', async () => {
+  const { signer, start, alerter, rox } = setup();
+  const good = rox.blocks;
+  rox.tamper(6, 'block');
+  const r = start();
+  await r.tick();
+  assert.equal(r.state.halted, null);
+  assert.deepEqual(alerter.raised, [{ key: 'mismatch', severity: 'high' }]);
+  assert.equal(signer.submissions.length, 0);
+  rox.blocks = good;
+  await r.tick();
+  assert.equal(r.state.halted, null);
+  assert.deepEqual(sent(signer), ['1:0 block 9']);
+});
+
+test('a good read in between starts the count again', async () => {
+  const { signer, start, rox } = setup();
+  const r = start();
+  const flip = () => {
     const good = rox.blocks;
-    rox.tamper(6, 'block');
-    const r = start();
-    await r.tick();
-    assert.equal(r.state.halted, null);
-    assert.deepEqual(alerter.raised, [{ key: 'mismatch', severity: 'high' }]);
-    assert.equal(signer.submissions.length, 0);
-    assert.equal(await store.get(0n), null, 'nothing was stored');
-    rox.blocks = good;
-    await r.tick();
-    assert.equal(r.state.halted, null);
-    assert.equal((await store.get(0n))!.status, 'SUBMITTED');
-  });
+    rox.tamper(good.length - 6, 'block');
+    return () => void (rox.blocks = good);
+  };
+  let restore = flip();
+  await r.tick();
+  restore();
+  await r.tick();
+  signer.mine();
+  rox.grow(10);
+  restore = flip();
+  await r.tick();
+  assert.equal(r.state.halted, null, 'the first bad read since the last good one');
+  restore();
+  await r.tick();
+  assert.deepEqual(sent(signer), ['1:0 block 9', '2:0 block 19']);
+});
 
-  t('a good read in between starts the count again', async (store) => {
-    const { signer, start, rox, clock } = await setup(store);
-    const r = start();
-    const flip = (bad: boolean) => {
-      const good = rox.blocks;
-      if (bad) rox.tamper(good.length - 4, 'block');
-      return () => void (rox.blocks = good);
-    };
-    let restore = flip(true);
-    await r.tick();
-    restore();
-    await r.tick();
-    signer.mine();
-    rox.grow(10);
-    clock.t += 10 * MIN;
-    restore = flip(true);
-    await r.tick();
-    assert.equal(r.state.halted, null, 'the first bad read since the last good one');
-    restore();
-    await r.tick();
-    assert.equal((await store.get(1n))!.status, 'SUBMITTED');
-  });
+test('an RPC failure between two bad reads does not start the count again', async () => {
+  const { signer, start, rox } = setup();
+  rox.tamper(6, 'block');
+  const r = start();
+  await r.tick();
+  rox.down = true;
+  await r.tick();
+  assert.equal(r.state.halted, null);
+  rox.down = false;
+  await r.tick();
+  assert.ok(r.state.halted);
+  assert.equal(signer.submissions.length, 0);
+});
 
-  t('an RPC failure between two bad reads does not start the count again', async (store) => {
-    const { signer, start, rox } = await setup(store);
-    rox.tamper(6, 'block');
+test('tampered RoxChain headers: halt, nothing submitted, stays halted', async () => {
+  for (const rehash of ['none', 'block'] as const) {
+    const { signer, start, alerter, rox } = setup();
+    rox.tamper(6, rehash);
     const r = start();
     await r.tick();
-    rox.down = true;
-    await r.tick();
-    assert.equal(r.state.halted, null);
-    rox.down = false;
+    assert.equal(r.state.halted, null, 'read again first');
     await r.tick();
     assert.ok(r.state.halted);
+    assert.ok(alerter.raised.some((a) => a.key === 'halted' && a.severity === 'critical'));
+    await r.tick();
     assert.equal(signer.submissions.length, 0);
+  }
+});
+
+test('history rewritten after an anchor: the next window does not link, halt', async () => {
+  const { signer, start, rox } = setup();
+  const r = start();
+  await r.tick();
+  signer.mine();
+  rox.tamper(5, 'chain');
+  rox.grow(10);
+  await r.tick();
+  await r.tick();
+  assert.match(r.state.halted!, /does not link/);
+  assert.equal(signer.submissions.length, 1);
+});
+
+test('a false anchor from someone else in our seq: the next window does not link, halt', async () => {
+  const { start, anchors, rox } = setup();
+  const r = start();
+  await r.tick();
+  anchors.append(9n, keccak256('0x01'));
+  rox.grow(10);
+  await r.tick();
+  await r.tick();
+  assert.match(r.state.halted!, /does not link/);
+});
+
+test('an honest anchor made elsewhere: the sequence continues from it', async () => {
+  const { start, anchors, rox, signer } = setup();
+  anchors.anchorTo(rox, 5);
+  await start().tick();
+  assert.deepEqual(sent(signer), ['2:0 block 9']);
+});
+
+test('a false chain that links but is not signed: halt, nothing sent', async () => {
+  const { signer, start, rox } = setup();
+  rox.tamper(6, 'chain'); // every hash and link is right; only the signatures are missing
+  const r = start();
+  await r.tick();
+  await r.tick();
+  assert.match(r.state.halted!, /block 9 is signed by 0 trusted validators, 3 are needed/);
+  assert.equal(signer.submissions.length, 0);
+});
+
+test('other validators than the trusted ones: alert and hold, then continue once configured', async () => {
+  const { signer, start, alerter, rox, anchors } = setup();
+  const others = [1, 2, 3, 4].map((i) => new SigningKey(id(`new validator ${i}`)));
+  for (let i = 8; i < rox.blocks.length; i++) {
+    const h = nameValidators({ ...rox.blocks[i]!, parentHash: rox.blocks[i - 1]!.hash }, addressesOf(others));
+    h.hash = computeQbftBlockHash(h);
+    rox.blocks[i] = seal(h, others);
+  }
+  const r = start();
+  rox.requested = 0;
+  await r.tick();
+  await r.tick();
+  await r.tick();
+  assert.equal(r.state.halted, null);
+  assert.ok(alerter.raised.some((a) => a.key === 'validators' && a.severity === 'critical'));
+  assert.equal(signer.submissions.length, 0);
+  assert.ok(rox.requested <= 24, `${rox.requested} headers read: not the whole window every tick`);
+
+  const updated = new Relayer({
+    rox, anchors, signer, alerter: new RecordingAlerter('test'),
+    settings: {
+      baseChainId: 84532n, contract: '0x' + 'c0'.repeat(20), epochSeconds: 10, safetyMargin: 0n, maxWindow: 1000n,
+      stuckAfterMs: 15 * MIN, lagAfterMs: 60 * MIN,
+      validators: [{ from: 0n, validators: VALIDATORS }, { from: 8n, validators: addressesOf(others) }],
+    },
   });
+  await updated.tick();
+  assert.deepEqual(sent(signer), ['1:0 block 9']);
+});
 
-  t('tampered RoxChain headers: halt, nothing submitted, stays halted', async (store) => {
-    for (const rehash of ['none', 'block'] as const) {
-      const { signer, start, alerter, rox } = await setup(store);
-      rox.tamper(6, rehash);
-      const r = start();
-      await r.tick();
-      assert.equal(r.state.halted, null, 'read again first');
-      await r.tick();
-      assert.ok(r.state.halted);
-      assert.ok(alerter.raised.some((a) => a.key === 'halted' && a.severity === 'critical'));
-      await r.tick();
-      assert.equal(signer.submissions.length, 0);
-      assert.equal(await store.get(0n), null);
-    }
-  });
+test('the node shows a signed block first and another one in the window: halt', async () => {
+  const { signer, start, rox } = setup();
+  const honest = rox.blocks;
+  const headers = rox.headers.bind(rox);
+  rox.tamper(6, 'chain');
+  const forged = rox.blocks;
+  rox.headers = async (from, to) => {
+    rox.blocks = from === to ? honest : forged;
+    return headers(from, to);
+  };
+  const r = start({ headerBatchSize: 20 });
+  await r.tick();
+  await r.tick();
+  assert.match(r.state.halted!, /two different blocks 9/);
+  assert.equal(signer.submissions.length, 0);
+});
 
-  t('history rewritten after an anchor: the next window does not link, halt', async (store) => {
-    const { signer, start, rox, clock } = await setup(store);
-    const r = start();
-    await r.tick();
-    signer.mine();
-    rox.tamper(5, 'chain');
-    rox.grow(10);
-    clock.t += 10 * MIN;
-    await r.tick();
-    await r.tick();
-    assert.match(r.state.halted!, /does not link/);
-    assert.equal(signer.submissions.length, 1);
-  });
+test('a fake anchor for a future block: alert and hold', async () => {
+  const { start, anchors, signer, alerter } = setup();
+  anchors.append(1_000_000n, keccak256('0x01'));
+  await start().tick();
+  assert.ok(alerter.has('ahead'));
+  assert.equal(signer.submissions.length, 0);
+});
 
-  t('a false chain that links but is not signed: halt, nothing stored', async (store) => {
-    const { signer, start, rox } = await setup(store);
-    rox.tamper(6, 'chain'); // every hash and link is right; only the signatures are missing
-    const r = start();
-    await r.tick();
-    await r.tick();
-    assert.match(r.state.halted!, /block 10 is signed by 0 trusted validators, 3 are needed/);
-    assert.equal(signer.submissions.length, 0);
-    assert.equal(await store.get(0n), null);
-  });
+test('submitter rotated away from us: alert, nothing submitted', async () => {
+  const { start, anchors, signer, alerter } = setup();
+  anchors.submitter = '0x' + '99'.repeat(20);
+  await start().tick();
+  assert.ok(alerter.has('submitter'));
+  assert.equal(signer.submissions.length, 0);
+});
 
-  t('other validators than the trusted ones: alert and hold, then continue once configured', async (store) => {
-    const { signer, start, alerter, rox } = await setup(store);
-    const others = [1, 2, 3, 4].map((i) => new SigningKey(id(`new validator ${i}`)));
-    for (let i = 8; i < rox.blocks.length; i++) {
-      const h = nameValidators({ ...rox.blocks[i]!, parentHash: rox.blocks[i - 1]!.hash }, addressesOf(others));
-      h.hash = computeQbftBlockHash(h);
-      rox.blocks[i] = seal(h, others);
-    }
-    const r = start();
-    rox.requested = 0;
-    await r.tick();
-    await r.tick();
-    await r.tick();
-    assert.equal(r.state.halted, null);
-    assert.ok(alerter.raised.some((a) => a.key === 'validators' && a.severity === 'critical'));
-    assert.equal(signer.submissions.length, 0);
-    assert.equal(rox.requested, 3, 'one header per tick, not the whole window');
-
-    const updated = (await setup(store, { validators: [{ from: 0n, validators: VALIDATORS }, { from: 8n, validators: addressesOf(others) }] })).start();
-    (updated as unknown as { rox: FakeRox }).rox.blocks = rox.blocks;
-    await updated.tick();
-    assert.equal((await store.get(0n))!.status, 'SUBMITTED');
-  });
-
-  t('the node shows a signed block first and another one in the window: halt', async (store) => {
-    const { signer, start, rox } = await setup(store);
-    const honest = rox.blocks;
-    const headers = rox.headers.bind(rox);
-    rox.tamper(6, 'chain');
-    const forged = rox.blocks;
-    rox.headers = async (from, to) => {
-      rox.blocks = from === to ? honest : forged;
-      return headers(from, to);
-    };
-    const r = start();
-    await r.tick();
-    await r.tick();
-    assert.match(r.state.halted!, /two different blocks 10/);
-    assert.equal(signer.submissions.length, 0);
-  });
-
-  t('someone else filled our seq with other data: halt', async (store) => {
-    const { start, anchors } = await setup(store);
-    const r = start();
-    await r.tick();
-    anchors.append(10n, keccak256('0x01'));
-    await r.tick();
-    assert.match(r.state.halted!, /not the one we stored/);
-  });
-
-  t('a fake anchor for a future block: alert and hold', async (store) => {
-    const { start, anchors, signer, alerter } = await setup(store);
-    anchors.append(1_000_000n, keccak256('0x01'));
-    await start().tick();
-    assert.ok(alerter.has('ahead'));
-    assert.equal(signer.submissions.length, 0);
-  });
-
-  t('lost database: warns, checks the link, continues the sequence', async (store) => {
-    const { start, anchors, rox, alerter } = await setup(store);
-    anchors.anchorTo(rox, 5);
-    const r = start();
-    await r.tick();
-    assert.ok(alerter.has('foreign:0'));
-    const row = (await store.get(1n))!;
-    assert.deepEqual([row.status, row.blockNumber], ['SUBMITTED', 10n]);
-  });
-
-  t('submitter rotated away from us: alert, nothing submitted', async (store) => {
-    const { start, anchors, signer, alerter } = await setup(store);
-    anchors.submitter = '0x' + '99'.repeat(20);
-    await start().tick();
-    assert.ok(alerter.has('submitter'));
-    assert.equal(signer.submissions.length, 0);
-  });
-
-  t('no finalized anchor for too long raises the lag alert', async (store) => {
-    const { start, clock, alerter } = await setup(store);
-    const r = start();
-    await r.tick();
-    clock.t += 61 * MIN;
-    await r.tick();
-    assert.ok(alerter.has('lag'));
-  });
-}
-
-test('[postgres] a second relayer for the same deployment is refused', { skip: !databaseUrl }, async () => {
-  const deployment = `test:${randomUUID()}`;
-  const first = await PgStore.open(databaseUrl!, deployment, () => {});
-  await assert.rejects(PgStore.open(databaseUrl!, deployment, () => {}), /already running/);
-  await first.close();
-  const again = await PgStore.open(databaseUrl!, deployment, () => {});
-  await again.close();
+test('no finalized anchor for too long raises the lag alert', async () => {
+  const { start, clock, alerter } = setup();
+  const r = start();
+  await r.tick();
+  clock.t += 61 * MIN;
+  await r.tick();
+  assert.ok(alerter.has('lag'));
 });
 
 test('a halt alert that was not delivered is sent again', async (t) => {
-  const { rox, anchors, signer, clock, store } = await setup(new MemoryStore());
+  const { rox, anchors, signer, clock } = setup();
   let up = false;
   const post = t.mock.method(globalThis, 'fetch', async () => new Response('', { status: up ? 200 : 500 }));
   const r = new Relayer({
-    rox, anchors, store, signer,
+    rox, anchors, signer,
     alerter: new Alerter('test', { webhookUrl: 'http://alerts.test', now: () => clock.t }),
     now: () => clock.t,
     settings: {
-      baseChainId: 84532n, contract: '0x' + 'c0'.repeat(20), intervalMs: 10 * MIN, safetyMargin: 2n,
+      baseChainId: 84532n, contract: '0x' + 'c0'.repeat(20), epochSeconds: 10, safetyMargin: 0n,
       maxWindow: 1000n, stuckAfterMs: 15 * MIN, lagAfterMs: 60 * MIN,
       validators: [{ from: 0n, validators: VALIDATORS }],
     },
   });
-  const sent = () => post.mock.calls.filter((c) => JSON.parse(String(c.arguments[1]!.body)).key === 'halted').length;
+  const halts = () => post.mock.calls.filter((c) => JSON.parse(String(c.arguments[1]!.body)).key === 'halted').length;
   rox.tamper(6, 'block');
   await r.tick();
   await r.tick();
   assert.ok(r.state.halted);
-  assert.equal(sent(), 1);
+  assert.equal(halts(), 1);
   up = true;
   await r.tick();
-  assert.equal(sent(), 2, 'tried again after the failure');
+  assert.equal(halts(), 2, 'tried again after the failure');
   await r.tick();
-  assert.equal(sent(), 2, 'delivered: not repeated yet');
+  assert.equal(halts(), 2, 'delivered: not repeated yet');
   clock.t += 60 * MIN;
   await r.tick();
-  assert.equal(sent(), 3, 'repeated every hour while halted');
+  assert.equal(halts(), 3, 'repeated every hour while halted');
   assert.equal(signer.submissions.length, 0);
 });
 
-test('planWindow', () => {
-  const p = { safetyMargin: 2n, maxWindow: 10n };
-  assert.equal(planWindow({ ...p, head: 1n, lastAnchored: null }), null);
-  assert.deepEqual(planWindow({ ...p, head: 2n, lastAnchored: null }), { from: 0n, tip: 0n, behind: false });
-  assert.deepEqual(planWindow({ ...p, head: 11n, lastAnchored: null }), { from: 0n, tip: 9n, behind: false });
-  assert.deepEqual(planWindow({ ...p, head: 12n, lastAnchored: null }), { from: 0n, tip: 9n, behind: true });
-  assert.equal(planWindow({ ...p, head: 7n, lastAnchored: 5n }), null);
-  assert.deepEqual(planWindow({ ...p, head: 8n, lastAnchored: 5n }), { from: 6n, tip: 6n, behind: false });
-});
-
 test('checkSetup refuses a wrong network, genesis or window size', async () => {
-  const { rox, anchors } = await setup(new MemoryStore());
+  const { rox, anchors } = setup();
   await checkSetup(rox, anchors, { roxChainId: 1337n, maxWindow: 10_000n });
   await assert.rejects(checkSetup(rox, anchors, { roxChainId: 20260n, maxWindow: 10_000n }), /ROX_CHAIN_ID/);
   await assert.rejects(checkSetup(rox, anchors, { roxChainId: 1337n, maxWindow: 10_001n }), /MAX_WINDOW is 10001/);
@@ -482,11 +507,17 @@ test('config: defaults, and every problem reported at once', () => {
     ANCHOR_CONTRACT: '0x' + 'c0'.repeat(20),
   };
   const c = loadConfig(good);
-  assert.deepEqual([c.enabled, c.intervalMs, c.safetyMargin, c.maxWindow, c.httpHost], [false, 600_000, 2n, 1_000n, '127.0.0.1']);
+  assert.deepEqual(
+    [c.enabled, c.epochSeconds, c.safetyMargin, c.maxWindow, c.httpHost, c.lockFile],
+    [false, 600, 0n, 1_000n, '127.0.0.1', 'relayer.lock'],
+  );
   assert.throws(
     () => loadConfig({ ...good, ROX_RPC_URL: 'ftp://x', ANCHOR_CONTRACT: '0x12', MAX_WINDOW: '0', BASE_CHAIN_ID: '' }),
     (e: Error) => ['ROX_RPC_URL', 'ANCHOR_CONTRACT', 'MAX_WINDOW', 'BASE_CHAIN_ID'].every((n) => e.message.includes(n)),
   );
+  assert.equal(c.fetchAhead, 4);
+  assert.equal(loadConfig({ ...good, FETCH_AHEAD: '64' }).fetchAhead, 64);
+  for (const bad of ['0', '65', '2.5']) assert.throws(() => loadConfig({ ...good, FETCH_AHEAD: bad }), /FETCH_AHEAD must be/, bad);
 });
 
 test('config: validator sets', () => {
@@ -517,24 +548,10 @@ test('custody statuses: only known ones are acted on', () => {
 });
 
 test('metrics leave out unknown values', async () => {
-  const { start } = await setup(new MemoryStore());
+  const { start } = setup();
   const r = start();
   assert.doesNotMatch(renderMetrics(r.state), /rox_head/);
   await r.tick();
   assert.match(renderMetrics(r.state), /^roxanchor_rox_head_block 12$/m);
   assert.match(renderMetrics(r.state), /^roxanchor_halted 0$/m);
-});
-
-test('[postgres] first starts at the same moment do not collide', { skip: !databaseUrl }, async () => {
-  const pool = new Pool({ connectionString: databaseUrl });
-  const schema = `race_${randomUUID().replaceAll('-', '')}`;
-  await pool.query(`CREATE SCHEMA ${schema}`);
-  const url = `${databaseUrl}?options=${encodeURIComponent(`-c search_path=${schema}`)}`;
-  try {
-    const stores = await Promise.all([0, 1, 2, 3].map((n) => PgStore.open(url, `race:${n}`, () => {})));
-    await Promise.all(stores.map((s) => s.close()));
-  } finally {
-    await pool.query(`DROP SCHEMA ${schema} CASCADE`);
-    await pool.end();
-  }
 });

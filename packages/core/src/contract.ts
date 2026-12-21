@@ -51,13 +51,17 @@ export class AnchorReader implements AnchorSource {
 
   async snapshot(tag: 'latest' | 'finalized'): Promise<AnchorSnapshot | null> {
     const block = await this.rpc.call<{ number: string } | null>('eth_getBlockByNumber', [tag, false]);
+    
     if (block === null) {
       if (tag === 'finalized') return null; // a young chain may have nothing finalized
       throw new Error('the Base RPC returned no latest block');
     }
+
     const baseBlock = BigInt(block.number);
+
     const code = await this.rpc.call<string>('eth_getCode', [this.address, hex(baseBlock)]);
     if (code === '0x') return null;
+
     const [roxChainId, roxGenesisHash, admin, submitter, nextSeq, hasAnchor, lastBlockNumber, lastAnchorHash] =
       await this.read(
         [
@@ -87,11 +91,15 @@ export class AnchorReader implements AnchorSource {
 
   async anchors(from: bigint, to: bigint, baseBlock: bigint): Promise<AnchorRecord[]> {
     const calls: [string, ...unknown[]][] = [];
+
     for (let seq = from; seq <= to; seq++) {
       calls.push(['blockNumberOf', seq], ['blockHashOf', seq], ['anchorHashOf', seq]);
     }
+
     const values = await this.read(calls, baseBlock);
+
     const out: AnchorRecord[] = [];
+
     for (let i = 0; i < values.length; i += 3) {
       out.push({
         seq: from + BigInt(i / 3),
@@ -100,6 +108,7 @@ export class AnchorReader implements AnchorSource {
         anchorHash: values[i + 2] as string,
       });
     }
+
     return out;
   }
 
@@ -115,7 +124,9 @@ export class AnchorReader implements AnchorSource {
 
   private async read(calls: readonly [string, ...unknown[]][], baseBlock: bigint): Promise<unknown[]> {
     const out: unknown[] = [];
+
     for (let i = 0; i < calls.length; i += this.batchSize) {
+
       const chunk = calls.slice(i, i + this.batchSize);
       const replies = await this.rpc.batch<string>(
         chunk.map(([fn, ...args]) => ({
@@ -123,6 +134,7 @@ export class AnchorReader implements AnchorSource {
           params: [{ to: this.address, data: roxChainAnchorInterface.encodeFunctionData(fn, args) }, hex(baseBlock)],
         })),
       );
+
       replies.forEach((data, j) => {
         const fn = chunk[j]![0];
         if (data === '0x') throw new Error(`${this.address} is not a RoxChainAnchor contract (no ${fn})`);
@@ -141,10 +153,13 @@ export async function* anchorRecords(
   baseBlock: bigint,
 ): AsyncGenerator<AnchorRecord> {
   const page = 50n;
+
   for (let start = from; start <= to; start += page) {
     const end = start + page - 1n < to ? start + page - 1n : to;
+    
     yield* await source.anchors(start, end, baseBlock);
   }
+
 }
 
 const hex = (n: bigint) => '0x' + n.toString(16);

@@ -63,8 +63,8 @@ Step 4 keeps this rhythm, but takes the time from block timestamps instead of th
 | 1 | Remove the web page | S | No | Done |
 | 2 | Choose the contract's ceiling at deployment | S | Yes | Done |
 | 3 | Make the API the integration point | M | No | Done |
-| 4 | Relayer without Postgres | L | No | Planned |
-| 5 | Remove Postgres from setup, CI and documentation | S | No | Planned, with step 4 |
+| 4 | Relayer without Postgres | L | No | Done, not yet run against RoxCustody |
+| 5 | Remove Postgres from setup, CI and documentation | S | No | Done |
 | 6 | Rehearse the slower block rhythm | S | No | Done |
 | 7 | Update the improvement plan | S | No | Done |
 | 8 | Remove `windowRoot` | M | Yes | Done |
@@ -177,7 +177,7 @@ Each tick, as today, reads the world and makes at most one step:
 3. Build the call, checking the headers and signatures as today.
 4. **Find the current attempt:** send the call with key `…:<seq>:0`.
    - Custody returns a transaction that is not finished: it is in flight. Watch it, as `followUp` does today.
-   - It returns a finished, failed one, and the contract still expects `seq`: send key `…:<seq>:1`, and so on. Wait first for the back-off, counted from the failed transaction's `updatedAt`.
+   - It returns a finished, failed one, and the contract still expects `seq`: send key `…:<seq>:1`, and so on. Wait first for the back-off, counted from when this process saw the failure.
    - The first unused key creates the next attempt.
    - It returns a completed one: wait for the contract to show it.
 5. Inclusion and finality come from the contract, as today.
@@ -198,11 +198,11 @@ The list is used only here, and only to ask "is anything unfinished": if it were
 |---|---|
 | Stored call | Rebuilt from the rule |
 | `attempt` | Found from custody, key by key |
-| `notBefore` | The failed attempt's `updatedAt` plus the back-off |
-| `submittedAt`, for "stuck" | The custody transaction's `createdAt` |
+| `notBefore` | The back-off, counted from when this process saw the failure. Custody's `updatedAt` has no time zone (`dd MMMM, yyyy HH:mm:ss`), so it is not used. A failure found already failed, after a restart, waits once for 30 seconds from the start, then the relayer walks past it |
+| `submittedAt`, for "stuck" | When this process first saw the submission. After a restart the "stuck" alert can come up to `STUCK_AFTER_MIN` later; the "lag" alert does not depend on it |
 | "Is this anchor ours?" check after inclusion | Dropped: the next window must link to that anchor's block hash, so a false anchor still stops the relayer in `buildAnchor` |
 | "Foreign anchor" alert | Dropped, as there is nothing to compare with |
-| Advisory lock: one relayer per contract | A file lock (`flock`) on a small volume. It still matters: two relayers on one API key cancel each other's tokens, and custody then deletes the key. |
+| Advisory lock: one relayer per contract | A lease file on a small volume (`LOCK_FILE`), renewed every 20 seconds. Another relayer may take it once it is 2 minutes old, or at once if its holder is a dead process on the same host. Node.js has no `flock`. It still matters: two relayers on one API key cancel each other's tokens, and custody then deletes the key. |
 
 #### Changes
 
@@ -226,9 +226,17 @@ The list is used only here, and only to ask "is anything unfinished": if it were
 
 **Size:** L. It does not touch the contract, and can be done before or after Base Sepolia: the database holds nothing that has to be moved.
 
+**Result** (16 December 2026)
+- `planWindow` (`builder.ts`) applies the rule with a few header reads: the timestamps of the first and last candidate blocks, then a binary search for the first block of the next epoch.
+- `relayer.ts` keeps the built anchor and the attempt in memory only. A known key is sent again on each tick to read its status, so a tick makes one custody request, as before.
+- `custody-signer.ts`: `submit` returns the transaction and its status; a `409` becomes `IdempotencyConflict`; `hasUnfinished` asks `GET /transactions?filters[walletId]=…&filters[status]=notin(<finished>)&limit=1`.
+- `lease.ts` replaces the Postgres lock. `store.ts` and the `pg` dependency are gone.
+- Tests: 105 unit tests, `npm run test:integration` (113) and `npm run test:idle` pass. In the idle rehearsal, 10-second epochs and 5-second idle blocks gave anchors on time, with no false alert.
+- **Not yet tested against RoxCustody itself:** the key handling was read from its source, and the `hasUnfinished` query has not been sent to a real custody. The custody tests in this repository use a fake `fetch`.
+
 ### 5. Remove Postgres from setup, CI and documentation
 
-Planned, with step 4.
+Done, with step 4.
 - `docker-compose.yml`: remove the `db` service, `DATABASE_URL` and `POSTGRES_PASSWORD`; add the lock volume.
 - `.env.example`, `README.md`, `docs/guide.md`, `docs/deploy-base-sepolia.md`: remove Postgres.
 - `.github/workflows/ci.yml`: remove the Postgres service.
@@ -286,7 +294,6 @@ Why: see "Why `windowRoot` goes". Before Base Sepolia, because it changes the co
 
 ## Order
 
-1. **Done:** steps 1, 2, 3, 6, 7 and 8.
-2. **Next:** deploy to Base Sepolia, and measure how long one anchor takes through custody.
-3. **Then:** steps 4 and 5, the relayer without Postgres. They do not depend on the deployment.
-4. **After that:** steps 6 to 9 of `docs/improvement-plan.md`, starting with saving the watcher's progress.
+1. **Done:** steps 1 to 8.
+2. **Next:** run the new relayer against RoxCustody locally (`local/`), then deploy to Base Sepolia and measure how long one anchor takes through custody.
+3. **After that:** steps 6 to 9 of `docs/improvement-plan.md`, starting with saving the watcher's progress.

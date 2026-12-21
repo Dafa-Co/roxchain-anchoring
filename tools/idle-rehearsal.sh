@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rehearsal of RoxChain after block 3,500,000 (a block per second when busy, per minute when idle):
 # a throwaway devnet whose idle blocks come every 5 seconds, anvil as Base, the relayer and the
-# watcher. No Postgres or RoxCustody. Takes about 4 minutes. Needs besu (BESU=...) and foundry.
+# watcher. No RoxCustody. Takes about 4 minutes. Needs besu (BESU=...) and foundry.
 # Uses its own ports, so the normal devnet may keep running.
 set -euo pipefail
 cd "$(dirname "$0")/.."

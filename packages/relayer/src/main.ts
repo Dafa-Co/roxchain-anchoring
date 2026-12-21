@@ -14,7 +14,7 @@ import { CustodySigner } from "./custody-signer.ts";
 import { startHttp } from "./http.ts";
 import { Relayer, checkSetup } from "./relayer.ts";
 import type { AnchorSigner } from "./signer.ts";
-import { PgStore } from "./store.ts";
+import { Lease } from "./lease.ts";
 
 function createSigner(config: RelayerConfig): AnchorSigner {
   if (!config.custody) {
@@ -33,15 +33,16 @@ async function dryRun(
   const snap = await checkSetup(rox, anchors, config);
   const head = await rox.blockNumber();
   const lastAnchored = snap.hasAnchor ? snap.lastBlockNumber : null;
-  const plan = planWindow({
+  const plan = await planWindow(rox, {
     head,
     lastAnchored,
     safetyMargin: config.safetyMargin,
     maxWindow: config.maxWindow,
+    epochSeconds: config.epochSeconds,
   });
   if (!plan) {
     console.log(
-      `nothing to anchor: RoxChain is at block ${head}, block ${lastAnchored ?? "none"} is anchored`,
+      `nothing to anchor yet: RoxChain is at block ${head}, block ${lastAnchored ?? "none"} is anchored, and the next window ends with the current ${config.epochSeconds / 60}-minute epoch`,
     );
     return;
   }
@@ -52,11 +53,13 @@ async function dryRun(
   const tipHash = config.validators.length
     ? await verifyTip(rox, plan.tip, config.validators, snap.roxGenesisHash)
     : null;
-  const built = await buildAnchor(rox, plan, previous, tipHash);
+  const built = await buildAnchor(rox, plan, previous, tipHash, {
+    fetchAhead: config.fetchAhead,
+  });
   console.log(`dry run, nothing was sent. Next anchor for ${anchors.address}:`);
   console.log(`  seq          ${built.seq}`);
   console.log(
-    `  blocks       ${plan.from} to ${plan.tip}${plan.behind ? " (catching up)" : ""}, all headers verified`,
+    `  blocks       ${plan.from} to ${plan.tip}, all headers verified`,
   );
   console.log(
     `  signatures   ${tipHash ? "a quorum of the trusted validators signed the last block" : "NOT CHECKED: set ROX_VALIDATORS"}`,
@@ -78,27 +81,21 @@ async function run(
   const signer = createSigner(config);
   if (!config.validators.length)
     throw new Error("ROX_VALIDATORS is required to submit anchors");
-  if (!config.databaseUrl) throw new Error("DATABASE_URL is required");
   await checkSetup(rox, anchors, config);
 
   const stop = new AbortController();
   for (const s of ["SIGINT", "SIGTERM"] as const)
     process.once(s, () => stop.abort());
-  const store = await PgStore.open(
-    config.databaseUrl,
-    `${config.baseChainId}:${config.contract.toLowerCase()}`,
-    (e) => {
-      console.error(`lost the single-instance lock: ${e.message}`);
-      process.exit(1);
-    },
-  );
+  const lease = await Lease.acquire(config.lockFile, (e) => {
+    console.error(`lost the single-instance lease: ${e.message}`);
+    process.exit(1);
+  });
   const alerter = new Alerter("roxchain-anchor relayer", {
     webhookUrl: config.alertWebhookUrl,
   });
   const relayer = new Relayer({
     rox,
     anchors,
-    store,
     signer,
     alerter,
     settings: config,
@@ -116,7 +113,7 @@ async function run(
     );
   }
   server.close();
-  await store.close();
+  await lease.release();
 }
 
 try {

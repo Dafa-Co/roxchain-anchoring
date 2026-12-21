@@ -45,13 +45,15 @@ export class FakeRox implements RoxSource {
     this.grow(length);
   }
 
-  grow(count: number): void {
+  /** Add blocks `seconds` apart. Block 1 is at 1_700_000_001; genesis is at 0, as in the devnet. */
+  grow(count: number, seconds = 1): void {
     const genesis = headers.find((h) => BigInt(h.number) === 0n)!;
     const template = nameValidators(headers.find((h) => BigInt(h.number) > 0n)!, VALIDATORS);
     for (let i = 0; i < count; i++) {
       const parent = this.blocks.at(-1);
+      const time = parent && BigInt(parent.number) > 0n ? Number(parent.timestamp) + seconds : 1_700_000_001;
       let h: RpcBlockHeader = parent
-        ? { ...template, number: hex(this.blocks.length), parentHash: parent.hash, timestamp: hex(1_700_000_000 + this.blocks.length) }
+        ? { ...template, number: hex(this.blocks.length), parentHash: parent.hash, timestamp: hex(time) }
         : { ...genesis };
       h.hash = computeQbftBlockHash(h);
       if (parent) h = seal(h, validatorKeys.slice(0, 3));

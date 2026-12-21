@@ -47,6 +47,73 @@ test('a node that answers with the wrong block, junk or too few blocks is caught
   await assert.rejects(collect({ headers: async () => [] }, 4n, 4n), (e) => !(e instanceof ChainMismatchError));
 });
 
+/** Delays each request by its own amount and records how many run at once. */
+function slowSource(rox: FakeRox, delay: (from: bigint) => number, fail?: bigint) {
+  const calls: bigint[] = [];
+  let running = 0;
+  const s = {
+    calls,
+    maxRunning: 0,
+    async headers(from: bigint, to: bigint) {
+      calls.push(from);
+      s.maxRunning = Math.max(s.maxRunning, ++running);
+      try {
+        await new Promise((r) => setTimeout(r, delay(from)));
+        if (from === fail) throw new Error(`node down at ${from}`);
+        return rox.headers(from, to);
+      } finally {
+        running--;
+      }
+    },
+  };
+  return s;
+}
+
+test('fetchAhead keeps that many requests running and still yields blocks in order', async () => {
+  const rox = new FakeRox(40);
+  for (const fetchAhead of [1, 2, 4, 8]) {
+    const source = slowSource(rox, () => 5);
+    const blocks = await collect(source, 0n, 39n, { batchSize: 5, fetchAhead });
+    assert.deepEqual(blocks.map((b) => b.hash), rox.blocks.map((h) => h.hash));
+    assert.equal(source.maxRunning, fetchAhead, `fetchAhead ${fetchAhead}`);
+    assert.deepEqual(source.calls, [0n, 5n, 10n, 15n, 20n, 25n, 30n, 35n]);
+  }
+});
+
+test('replies that arrive out of order are linked in block order', async () => {
+  const rox = new FakeRox(40);
+  // Earlier batches answer last.
+  const source = slowSource(rox, (from) => 40 - Number(from));
+  const blocks = await collect(source, 0n, 39n, { batchSize: 5, fetchAhead: 8 });
+  assert.deepEqual(blocks.map((b) => b.number), rox.blocks.map((_, i) => BigInt(i)));
+  // Tampering is still found at the right block when its batch arrives early.
+  rox.tamper(22, 'block');
+  await assert.rejects(collect(slowSource(rox, (from) => 40 - Number(from)), 0n, 39n, { batchSize: 5, fetchAhead: 8 }), mismatchAt(23n));
+});
+
+test('a failed batch stops the walk after the blocks before it, while later ones are still running', async () => {
+  const rox = new FakeRox(40);
+  // Batch 10 fails at once; batches 0 and 5 and those after 10 are slow.
+  const source = slowSource(rox, (from) => (from === 10n ? 0 : 20), 10n);
+  const seen: bigint[] = [];
+  await assert.rejects(
+    (async () => {
+      for await (const b of walkHeaders(source, 0n, 39n, { batchSize: 5, fetchAhead: 4 })) seen.push(b.number);
+    })(),
+    /node down at 10/,
+  );
+  assert.deepEqual(seen, [0n, 1n, 2n, 3n, 4n, 5n, 6n, 7n, 8n, 9n]);
+  // No unhandled rejection from batches still running when the walk stopped.
+  await new Promise((r) => setTimeout(r, 50));
+});
+
+test('fetchAhead must be a whole number of at least 1', async () => {
+  const rox = new FakeRox(5);
+  for (const fetchAhead of [0, -1, 1.5]) {
+    await assert.rejects(collect(rox, 0n, 4n, { fetchAhead }), RangeError);
+  }
+});
+
 // --- JSON-RPC client against a scripted local server ---
 
 type Reply = { status?: number; body: (ids: number[]) => unknown };

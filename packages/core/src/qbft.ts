@@ -1,5 +1,5 @@
-import { decodeRlp, encodeRlp, keccak256 } from 'ethers';
-import type { RlpStructuredData } from 'ethers';
+import { decodeRlp, encodeRlp, keccak256 } from "ethers";
+import type { RlpStructuredData } from "ethers";
 
 /**
  * Block header as returned by Besu's `eth_getBlockByNumber(n, false)`.
@@ -36,9 +36,9 @@ export interface RpcBlockHeader {
 export function quantityToRlpBytes(quantity: string): string {
   const value = BigInt(quantity);
   if (value < 0n) throw new RangeError(`negative quantity ${quantity}`);
-  if (value === 0n) return '0x';
+  if (value === 0n) return "0x";
   const hex = value.toString(16);
-  return '0x' + (hex.length % 2 === 0 ? hex : '0' + hex);
+  return "0x" + (hex.length % 2 === 0 ? hex : "0" + hex);
 }
 
 function present(v: string | null | undefined): v is string {
@@ -60,13 +60,19 @@ function present(v: string | null | undefined): v is string {
 export function extraDataForOnchainHash(extraData: string): string {
   const decoded = decodeRlp(extraData);
   if (!Array.isArray(decoded) || decoded.length < 5) {
-    throw new Error('extraData is not QBFT-encoded (expected an RLP list of 5 items)');
+    throw new Error(
+      "extraData is not QBFT-encoded (expected an RLP list of 5 items)",
+    );
   }
   const [vanity, validators, vote] = decoded as RlpStructuredData[];
-  if (typeof vanity !== 'string' || !Array.isArray(validators) || !Array.isArray(vote) && typeof vote !== 'string') {
-    throw new Error('extraData has an unexpected QBFT structure');
+  if (
+    typeof vanity !== "string" ||
+    !Array.isArray(validators) ||
+    (!Array.isArray(vote) && typeof vote !== "string")
+  ) {
+    throw new Error("extraData has an unexpected QBFT structure");
   }
-  return encodeRlp([vanity, validators, vote, '0x', []] as RlpStructuredData);
+  return encodeRlp([vanity, validators, vote, "0x", []] as RlpStructuredData);
 }
 
 /**
@@ -81,7 +87,10 @@ export function extraDataForOnchainHash(extraData: string): string {
  */
 export function qbftHeaderRlp(h: RpcBlockHeader): string {
   const number = BigInt(h.number);
-  return headerRlp(h, number === 0n ? h.extraData : extraDataForOnchainHash(h.extraData));
+  return headerRlp(
+    h,
+    number === 0n ? h.extraData : extraDataForOnchainHash(h.extraData),
+  );
 }
 
 /** The same encoding with any extraData; the validators' signatures use a different one (seals.ts). */
@@ -110,7 +119,10 @@ export function headerRlp(h: RpcBlockHeader, extraData: string): string {
     if (!present(h.withdrawalsRoot)) break;
     fields.push(h.withdrawalsRoot);
     if (!present(h.blobGasUsed) || !present(h.excessBlobGas)) break;
-    fields.push(quantityToRlpBytes(h.blobGasUsed), quantityToRlpBytes(h.excessBlobGas));
+    fields.push(
+      quantityToRlpBytes(h.blobGasUsed),
+      quantityToRlpBytes(h.excessBlobGas),
+    );
     if (!present(h.parentBeaconBlockRoot)) break;
     fields.push(h.parentBeaconBlockRoot);
     if (!present(h.requestsHash)) break;

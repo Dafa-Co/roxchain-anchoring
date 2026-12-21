@@ -22,3 +22,4 @@ local/.data/
 
 # Company documents, not for the public repository
 docs/internal/
+relayer.lock

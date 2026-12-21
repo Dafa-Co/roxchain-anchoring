@@ -110,4 +110,4 @@ All five must match the values from step 2. `MAX_STEP` is 10000 unless you set `
 
    The `signatures` line must say that a quorum signed. The `submitter` must be your anchoring vault's wallet. A dry run does not contact RoxCustody, so it does not test the API key.
 
-To start anchoring, the relayer also needs a database and `ANCHORING_ENABLED=true`. Continue with step 6 of section 7 in the [guide](guide.md).
+To start anchoring, the relayer also needs `ANCHORING_ENABLED=true`. Continue with step 6 of section 7 in the [guide](guide.md).

@@ -16,8 +16,8 @@ The architecture stays as it is: the contract is the source of truth, the exact 
 | 4 | Recheck before halting | One bad reply stops the relayer until a person restarts it | S | 1 | Done |
 | 5 | Verify the validators' signatures | The relayer trusts a single RoxChain node | L | 4 | Done |
 | | **Base Sepolia** | | | 1 to 5 | |
-| 6 | Fetch headers in parallel | Catch-up takes about 90 minutes | S | | |
-| 7 | Save the watcher's progress | Every restart begins again at genesis | M | | In progress |
+| 6 | Fetch headers in parallel | Catch-up takes about 90 minutes | S | | Done |
+| 7 | Save the watcher's progress | Every restart begins again at genesis | M | | Done |
 | 8 | Check one block through the API, with its headers as the proof | Checking a block needs a RoxChain node | M | Simplification steps 4 and 8 | |
 | 9 | Optional: compare with a second RoxChain node | A second source, once one is available | M | 4 | |
 
@@ -150,6 +150,17 @@ It also protects the relayer, not the contract: a stolen submitter key can still
 **Done when**
 - Time for 50,000 real blocks is measured with 1, 4 and 8, and the default follows from that.
 - Tests cover replies arriving out of order, and a failed batch while others are still running.
+
+**Result.** 50,000 blocks from the public node `ro-dev.roxchain.io`, 100 headers per request, each run on a different range so the node's cache does not help:
+
+| Requests at once | Time | Blocks per second |
+|---|---|---|
+| 1 | 100.8 s | 496 |
+| 4 | 28.1 s and 26.5 s | 1,779 and 1,884 |
+| 8 | 24.9 s and 24.7 s | 2,011 and 2,023 |
+| 16 | 25.1 s | 1,995 |
+
+The default is 4: it gets most of the gain, and 8 adds only about 10% while doubling the load on the node. Beyond 8, hashing is the limit, not the node. The setting is `FETCH_AHEAD` for the relayer and `--fetch-ahead` for `rox-verify` (both at most 64). The API keeps 1.
 
 ### 7. Save the watcher's progress
 
